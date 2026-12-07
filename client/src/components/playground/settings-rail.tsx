@@ -85,6 +85,9 @@ export interface SettingsRailProps {
   webSearchUnavailableHint?: string
   /** Enabled engines in failover order, e.g. "Tavily → Exa". */
   webSearchChain: string
+  localOnly?: boolean
+  onLocalOnlyChange?: (enabled: boolean) => void
+  localOnlyLocked?: boolean
 }
 
 function SamplingControlRow({
@@ -294,6 +297,9 @@ export function SettingsRail({
   webSearchAvailable,
   webSearchUnavailableHint,
   webSearchChain,
+  localOnly = false,
+  onLocalOnlyChange,
+  localOnlyLocked = false,
 }: SettingsRailProps) {
   const { t } = useI18n()
   // Anything the collapsed strip should own up to: a system prompt riding on
@@ -301,7 +307,7 @@ export function SettingsRail({
   // counts once it is moved off the Playground's own starting point.
   const reasoningTweaked = reasoning !== null
     && (reasoning.choice.effort !== DEFAULT_EFFORT || reasoning.choice.budgetOn)
-  const tweaked = samplingActiveCount(sampling) > 0 || reasoningTweaked || systemPrompt.trim().length > 0 || webSearch
+  const tweaked = samplingActiveCount(sampling) > 0 || reasoningTweaked || systemPrompt.trim().length > 0 || webSearch || localOnly
 
   return (
     <div
@@ -365,6 +371,14 @@ export function SettingsRail({
               }
             />
           </div>
+
+          {onLocalOnlyChange && <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <label htmlFor="playground-local-only" className="flex-1 text-xs font-medium">Local-only inference</label>
+              <Switch id="playground-local-only" aria-label="Local-only inference" size="sm" checked={localOnly} onCheckedChange={onLocalOnlyChange} disabled={localOnlyLocked} />
+            </div>
+            <p className="text-[11px] text-muted-foreground">Managed Ollama only; no cloud fallback. This does not isolate the gateway process or Ollama daemon from the network.</p>
+          </div>}
 
           {/* Which speech-to-text model the mic uses. Auto lets the router pick
               among the transcription models that have a key; with none, the

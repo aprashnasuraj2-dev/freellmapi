@@ -36,13 +36,25 @@ export function DictationButton({ onUnavailable, model, apiKey, disabled, onText
   const [phase, setPhaseState] = useState<DictationPhase>('idle')
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<BlobPart[]>([])
+  const mountedRef = useRef(true)
+  const transcriptionAbortRef = useRef<AbortController | null>(null)
   const setPhase = (next: DictationPhase) => { setPhaseState(next); onPhaseChange?.(next) }
 
   // Never leave a microphone open behind an unmounted button.
-  useEffect(() => () => {
-    const rec = recorderRef.current
-    if (rec && rec.state !== 'inactive') rec.stop()
-    rec?.stream.getTracks().forEach(track => track.stop())
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      transcriptionAbortRef.current?.abort()
+      const rec = recorderRef.current
+      if (rec) {
+        // A discarded recording must never invoke the network on stop.
+        rec.onstop = null
+        rec.ondataavailable = null
+        if (rec.state !== 'inactive') rec.stop()
+        rec.stream?.getTracks().forEach(track => track.stop())
+      }
+    }
   }, [])
 
   async function start() {
@@ -61,6 +73,7 @@ export function DictationButton({ onUnavailable, model, apiKey, disabled, onText
       toast.error(t('playground.dictationFailed', { reason: err instanceof Error ? err.message : String(err) }))
       return
     }
+    if (!mountedRef.current) { stream.getTracks().forEach(track => track.stop()); return }
     const mimeType = pickRecordingMimeType(type => MediaRecorder.isTypeSupported(type))
     const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
     chunksRef.current = []
@@ -83,6 +96,9 @@ export function DictationButton({ onUnavailable, model, apiKey, disabled, onText
   }
 
   async function transcribe(blob: Blob) {
+    if (!mountedRef.current) return
+    const controller = new AbortController()
+    transcriptionAbortRef.current = controller
     setPhase('transcribing')
     try {
       if (blob.size === 0) throw new Error('nothing was recorded')
@@ -93,17 +109,18 @@ export function DictationButton({ onUnavailable, model, apiKey, disabled, onText
       const headers: Record<string, string> = {}
       if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`
       const base = import.meta.env.BASE_URL.replace(/\/$/, '')
-      const res = await fetch(`${base}/v1/audio/transcriptions`, { method: 'POST', headers, body: form })
+      const res = await fetch(`${base}/v1/audio/transcriptions`, { method: 'POST', headers, body: form, signal: controller.signal })
       if (!res.ok) {
         const body = await res.json().catch(() => null) as { error?: { message?: string } } | null
         throw new Error(body?.error?.message || `HTTP ${res.status}`)
       }
       const data = await res.json() as { text?: string }
-      onText(data.text ?? '')
+      if (mountedRef.current && !controller.signal.aborted) onText(data.text ?? '')
     } catch (err: unknown) {
-      toast.error(t('playground.dictationFailed', { reason: err instanceof Error ? err.message : String(err) }))
+      if (mountedRef.current && !controller.signal.aborted) toast.error(t('playground.dictationFailed', { reason: err instanceof Error ? err.message : String(err) }))
     } finally {
-      setPhase('idle')
+      if (transcriptionAbortRef.current === controller) transcriptionAbortRef.current = null
+      if (mountedRef.current) setPhase('idle')
     }
   }
 

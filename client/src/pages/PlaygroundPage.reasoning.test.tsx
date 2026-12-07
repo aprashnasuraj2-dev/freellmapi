@@ -159,3 +159,24 @@ describe('Playground reasoning controls', () => {
     expect(body.reasoning_effort).toBe('medium')
   })
 })
+
+
+describe('Playground local-only routing', () => {
+  it('sends the explicit routing header and suppresses a remembered web-search preference', async () => {
+    localStorage.setItem('playground.localOnly', '1')
+    localStorage.setItem('playground.webSearch', '1')
+    await renderPlayground('auto')
+    await sendAndCaptureBody('Local-only fixture')
+    const calls = vi.mocked(fetch).mock.calls
+    const chat = calls.find(([url]) => String(url).includes('/v1/chat/completions'))
+    expect(chat?.[1]?.headers).toMatchObject({ 'X-FreeLLM-Routing-Policy': 'local-only' })
+    expect(calls.some(([url]) => String(url).includes('/v1/search'))).toBe(false)
+    expect(container.textContent).toContain('Local-only inference')
+  })
+  it('does not change the default request routing header', async () => {
+    await renderPlayground('auto')
+    await sendAndCaptureBody()
+    const chat = vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes('/v1/chat/completions'))
+    expect(chat?.[1]?.headers).not.toHaveProperty('X-FreeLLM-Routing-Policy')
+  })
+})

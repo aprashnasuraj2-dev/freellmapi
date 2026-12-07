@@ -294,6 +294,12 @@ export default function PlaygroundPage() {
     setWebSearch(enabled)
     localStorage.setItem('playground.webSearch', enabled ? '1' : '0')
   }
+  const [localOnly, setLocalOnly] = useState(() => localStorage.getItem('playground.localOnly') === '1')
+  const updateLocalOnly = (enabled: boolean) => {
+    if (loading) return
+    setLocalOnly(enabled)
+    localStorage.setItem('playground.localOnly', enabled ? '1' : '0')
+  }
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [selectedModel, setSelectedModel] = useState<string>(
@@ -356,12 +362,12 @@ export default function PlaygroundPage() {
 
   const searchReadiness = useSearchReadiness()
   const usableEngines = searchReadiness.readyEngines
-  const webSearchAvailable = searchReadiness.available
-  const webSearchUnavailableHint = searchReadinessHint(searchReadiness.data, searchReadiness.failed, searchReadiness.loading, t)
+  const webSearchAvailable = !localOnly && searchReadiness.available
+  const webSearchUnavailableHint = localOnly ? 'Web search is disabled for local-only requests.' : searchReadinessHint(searchReadiness.data, searchReadiness.failed, searchReadiness.loading, t)
   const webSearchOn = webSearch && webSearchAvailable
   const transcriptionAvailable = hasTranscription(mediaModels)
   const shortcutHintKey = systemDictationHintKey(mediaData?.models)
-  const dictationUnavailableHint = transcriptionAvailable ? undefined : t(shortcutHintKey ?? 'playground.dictationUnavailable')
+  const dictationUnavailableHint = localOnly ? 'Provider dictation is disabled for local-only requests.' : transcriptionAvailable ? undefined : t(shortcutHintKey ?? 'playground.dictationUnavailable')
   const [dictationChoice, setDictationChoice] = useState<string>(
     () => localStorage.getItem(DICTATION_MODEL_STORAGE_KEY) ?? DICTATION_AUTO,
   )
@@ -857,6 +863,14 @@ export default function PlaygroundPage() {
   const handleSend = async () => {
     const text = input.trim()
     if ((!text && attachments.length === 0) || loading) return
+    if (localOnly && (pendingImages.length > 0 || messages.some(m => (m.images?.length ?? 0) > 0))) {
+      toast.error('Local-only requests currently support text and tool history only. Remove images or start a new conversation.')
+      return
+    }
+    if (localOnly && selectedModel === 'fusion') {
+      toast.error('Choose Auto, a named chain, or an exact managed local model. Fusion is disabled in local-only mode.')
+      return
+    }
 
     // Text-like files are inlined into the prompt; images ride along as data
     // URIs and become `image_url` parts in the request envelope below.
@@ -884,6 +898,7 @@ export default function PlaygroundPage() {
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       if (keyData?.apiKey) headers['Authorization'] = `Bearer ${keyData.apiKey}`
+      if (localOnly) headers['X-FreeLLM-Routing-Policy'] = 'local-only'
       const base = import.meta.env.BASE_URL.replace(/\/$/, '')
 
       // Web search first, when it is on and there is a question to look up. A
@@ -1332,7 +1347,9 @@ export default function PlaygroundPage() {
               e.target.value = ''
             }}
           />
+          {localOnly && <p className="mb-2 text-xs text-muted-foreground" role="status">Local-only inference · web search and provider dictation disabled. Conversations still save to the gateway.</p>}
           <LiquidComposer
+            key={localOnly ? 'local-only' : 'standard'}
             inputRef={inputRef}
             value={input}
             onChange={setInput}
@@ -1353,7 +1370,7 @@ export default function PlaygroundPage() {
             labels={{ add: t('playground.addMenu'), attach: t('playground.attach'), send: t('playground.send'), sending: t('playground.sending') }}
             dictation={{
               onUnavailable: dictationUnavailableHint ? () => {
-                if (shortcutHintKey) inputRef.current?.focus()
+                if (!localOnly && shortcutHintKey) inputRef.current?.focus()
                 toast.info(dictationUnavailableHint)
               } : undefined,
               model: dictationModel,
@@ -1411,6 +1428,9 @@ export default function PlaygroundPage() {
         webSearchAvailable={webSearchAvailable}
         webSearchUnavailableHint={webSearchUnavailableHint}
         webSearchChain={usableEngines.map(e => e.displayName).join(' → ')}
+        localOnly={localOnly}
+        onLocalOnlyChange={updateLocalOnly}
+        localOnlyLocked={loading}
       />
       )}
     </div>
