@@ -1164,7 +1164,18 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
  * `force` skips the `since` short-circuit — used right after a license key is
  * added or removed, where the tier can change without the version changing.
  */
-export async function syncCatalog(force = false): Promise<SyncResult> {
+// One catalog writer at a time. A force refresh must still run after an
+// ordinary conditional request, particularly following a license change.
+let pendingCatalogSync: { force: boolean; promise: Promise<SyncResult> } | undefined;
+export function syncCatalog(force = false): Promise<SyncResult> {
+  const pending = pendingCatalogSync;
+  if (pending) return force ? pending.promise.then(() => syncCatalog(true)) : pending.promise;
+  const promise = syncCatalogOnce(force).finally(() => { if (pendingCatalogSync?.promise === promise) pendingCatalogSync = undefined; });
+  pendingCatalogSync = { force, promise };
+  return promise;
+}
+
+async function syncCatalogOnce(force: boolean): Promise<SyncResult> {
   const db = getDb();
   const key = getSetting(SETTING_LICENSE_KEY);
   const applied = getSetting(SETTING_APPLIED_VERSION);
@@ -1199,10 +1210,11 @@ export async function syncCatalog(force = false): Promise<SyncResult> {
       throw new Error(`catalog payload has unexpected shape: ${shapeProblems.join('; ')}`);
     }
     const catalog = parsed as Catalog;
+    const experimental = process.env.FREELLMAPI_EXPERIMENTAL_CHANNEL === 'freellm-suraj';
     // #1870: a new install enables the no-key providers this catalog lists.
     // Runs on the fetched document (whichever branch below), so the tier the
     // catalog server picked decides: Premium now, free after the 30-day lag.
-    try { applyKeylessDefaults(catalog, db); } catch (err) {
+    try { if (!experimental) applyKeylessDefaults(catalog, db); } catch (err) {
       console.warn(`[keyless] could not enable no-key providers: ${(err as Error).message}`);
     }
 
@@ -1216,15 +1228,21 @@ export async function syncCatalog(force = false): Promise<SyncResult> {
 
     const sameAsApplied = applied === catalog.version && getSetting(SETTING_APPLIED_TIER) === catalog.tier;
     if (!sameAsApplied) {
-      const counts = applyCatalog(db, catalog);
-      try { enrollNewExperimentalKeylessChat(catalog, db); } catch (err) { console.warn('[keyless] experimental enrollment failed:', (err as Error).message); }
-      setSetting(SETTING_APPLIED_VERSION, catalog.version);
-      setSetting(SETTING_APPLIED_TIER, catalog.tier);
+      const counts = db.transaction(() => {
+        const counts = applyCatalog(db, catalog);
+        if (experimental) {
+          applyKeylessDefaults(catalog, db);
+          enrollNewExperimentalKeylessChat(catalog, db);
+        }
+        setSetting(SETTING_APPLIED_VERSION, catalog.version);
+        setSetting(SETTING_APPLIED_TIER, catalog.tier);
       // Cache the verified document so boots can re-apply it offline (see
       // reapplyCachedCatalog). Stored post-verification: anything that could
       // tamper this row could tamper the models table directly, so the cache
       // adds no new trust surface.
-      setSetting(SETTING_APPLIED_JSON, bytes.toString('utf8'));
+        setSetting(SETTING_APPLIED_JSON, bytes.toString('utf8'));
+        return counts;
+      })();
       console.log(
         `[catalog-sync] applied ${catalog.tier} v${catalog.version}: ` +
           `${counts.updated} updated, ${counts.inserted} new, ${counts.removed} removed, ` +
@@ -1236,7 +1254,7 @@ export async function syncCatalog(force = false): Promise<SyncResult> {
       return { ok: true, action: 'applied', version: catalog.version, tier: catalog.tier, counts };
     }
 
-    try { enrollNewExperimentalKeylessChat(catalog, db); } catch (err) { console.warn('[keyless] experimental enrollment failed:', (err as Error).message); }
+    if (experimental) db.transaction(() => { applyKeylessDefaults(catalog, db); enrollNewExperimentalKeylessChat(catalog, db); })();
     setSetting(SETTING_LAST_SYNC_MS, String(Date.now()));
     setSetting(SETTING_LAST_ERROR, '');
     return { ok: true, action: 'up_to_date', version: catalog.version, tier: catalog.tier };
@@ -1378,7 +1396,14 @@ export function reapplyCachedCatalog(): { reapplied: boolean; version?: string }
     }
     const parsed: unknown = JSON.parse(raw);
     if (!isCatalog(parsed) || parsed.version < MIN_CATALOG_VERSION) return { reapplied: false };
-    applyCatalog(getDb(), parsed);
+    const db = getDb();
+    db.transaction(() => {
+      applyCatalog(db, parsed);
+      if (process.env.FREELLMAPI_EXPERIMENTAL_CHANNEL === 'freellm-suraj') {
+        applyKeylessDefaults(parsed, db);
+        enrollNewExperimentalKeylessChat(parsed, db);
+      }
+    })();
     console.log(`[catalog-sync] re-applied cached ${parsed.tier} v${parsed.version} after boot`);
     return { reapplied: true, version: parsed.version };
   } catch (err) {
