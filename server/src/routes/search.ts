@@ -2,6 +2,7 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { listSearchEngines, updateSearchEngine, runSearch, searchStatus, SearchError } from '../services/search.js';
+import { localSearchConfigured, runLocalSearch } from '../services/local-search.js';
 import { browsePublicPage, localBrowserStatus } from '../services/local-browser.js';
 import { isLoopbackRequest } from '../lib/loopback.js';
 import { getSyncState } from '../services/catalog-sync.js';
@@ -14,7 +15,18 @@ export const searchRouter = Router();
 searchRouter.get('/local-browser', (req, res) => {
   if (!isLoopbackRequest(req)) { res.status(403).json({ error: { message: 'Local browser requires local access.' } }); return; }
   res.setHeader('Cache-Control', 'no-store');
-  res.json(localBrowserStatus());
+  res.json({ ...localBrowserStatus(), searchConfigured: localSearchConfigured() });
+});
+searchRouter.post('/local-browser/search', async (req, res) => {
+  if (!isLoopbackRequest(req)) { res.status(403).json({ error: { message: 'Local search requires local access.' } }); return; }
+  const parsed = z.object({ query: z.string().trim().min(1).max(400) }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: { message: 'Provide a search query.' } }); return; }
+  const ctrl = new AbortController();
+  const close = () => { if (!res.writableEnded) ctrl.abort(); };
+  res.once('close', close);
+  try { res.setHeader('Cache-Control', 'no-store'); res.json(await runLocalSearch(parsed.data.query, { signal: ctrl.signal })); }
+  catch (err) { if (!res.destroyed && !res.headersSent) res.status(502).json({ error: { message: err instanceof Error ? err.message : 'Local search failed.' } }); }
+  finally { res.off('close', close); }
 });
 searchRouter.post('/local-browser/read', async (req, res) => {
   if (!isLoopbackRequest(req)) { res.status(403).json({ error: { message: 'Local browser requires local access.' } }); return; }
