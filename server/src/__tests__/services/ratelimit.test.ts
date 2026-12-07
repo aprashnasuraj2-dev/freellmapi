@@ -12,6 +12,8 @@ import {
   recentHitCount,
   canUseProvider,
   canUseProviderTokens,
+  acquireLease,
+  releaseLease,
   providerDailyRequestCount,
   getProviderDailyRequestCap,
   providerDailyTokenCount,
@@ -378,6 +380,23 @@ describe('Rate Limiter', () => {
       recordTokens('navy', 'llama-3.3-70b-instruct', testId, 1000);
 
       expect(providerDailyTokenCount('navy', testId)).toBe(5500);
+    });
+
+    it('meters heterogeneous concurrent leases at their individual model multipliers', () => {
+      process.env[ENV] = '5000';
+      seedNavyModel('fixture-high', 1000, '5K/day shared · 4.5x');
+      seedNavyModel('fixture-low', 5000, '5K/day shared · 1x');
+      const high = acquireLease('navy', 'fixture-high', testId, 1000);
+      try {
+        expect(canUseProviderTokens('navy', testId, 'fixture-low', 500)).toBe(true);
+        expect(canUseProviderTokens('navy', testId, 'fixture-low', 501)).toBe(false);
+      } finally { releaseLease(high); }
+      const low = acquireLease('navy', 'fixture-low', testId, 1000);
+      try {
+        expect(canUseProviderTokens('navy', testId, 'fixture-high', 800)).toBe(true);
+        expect(canUseProviderTokens('navy', testId, 'fixture-high', 900)).toBe(false);
+      } finally { releaseLease(low); }
+      expect(canUseProviderTokens('navy', testId, 'fixture-high', 1000)).toBe(true);
     });
 
     it('blocks the provider key when multiplier-adjusted tokens would exceed the shared cap', () => {
