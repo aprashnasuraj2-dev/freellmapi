@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { localOllamaSlot, tryAcquireLocalOllamaSlot } from '../lib/local-ollama-slot.js';
 
 type JsonObject = Record<string, unknown>;
 const object = (value: unknown): JsonObject =>
@@ -31,7 +32,7 @@ export interface LocalOllamaModel {
   contextWindow?: number;
   supportsTools: boolean;
   supportsVision: boolean;
-  state: 'cold' | 'resident' | 'loading' | 'excluded' | 'unverified';
+  state: 'cold' | 'resident' | 'loading' | 'busy' | 'excluded' | 'unverified';
   selectable: boolean;
   reason?: string;
   sizeBytes?: number;
@@ -40,7 +41,7 @@ export interface LocalOllamaModel {
 
 const MAX_BODY = 8 * 1024 * 1024;
 const MAX_MODELS = 32;
-const warming = new Map<number, string>();
+
 
 export function localOllamaPort(): number {
   const raw = process.env.LOCAL_OLLAMA_PORT ?? '11434';
@@ -139,7 +140,7 @@ async function describe(port: number, row: JsonObject, running: JsonObject[], si
     modelWindow: ceiling, runtimeContextWindow: allocation,
     contextWindow: ceiling !== undefined && allocation !== undefined ? Math.min(ceiling, allocation) : undefined,
     vramBytes: positiveInt(active?.size_vram),
-    state: warming.get(port) === id ? 'loading' : active ? 'resident' : 'cold',
+    state: localOllamaSlot(port)?.kind === 'warm' && localOllamaSlot(port)?.tag === id ? 'loading' : active ? 'resident' : 'cold',
     selectable: true,
   };
 }
@@ -160,7 +161,12 @@ export async function discoverLocalOllama(signal?: AbortSignal) {
   for (let i = 0; i < Math.min(unique.length, MAX_MODELS); i += 4) {
     models.push(...await Promise.all(unique.slice(i, Math.min(i + 4, MAX_MODELS)).map(r => describe(port, r, running, deadline))));
   }
-  return { baseUrl: 'http://127.0.0.1:' + port + '/v1', models, truncated: unique.length > MAX_MODELS };
+  const slot = localOllamaSlot(port);
+  // Only the UI inventory reports inference busy. Internal pre-dispatch
+  // inspection must still report residency to the owner of that very slot.
+  const inventory = models.map(model => slot?.kind === 'inference' && slot.tag === model.id && model.selectable
+    ? { ...model, state: 'busy' as const } : model);
+  return { baseUrl: 'http://127.0.0.1:' + port + '/v1', models: inventory, truncated: unique.length > MAX_MODELS };
 }
 
 async function exactModel(port: number, id: string, digest: string, signal: AbortSignal) {
@@ -183,8 +189,8 @@ export async function inspectLocalOllamaModel(id: string, digest: string, signal
  * tag/digest before and after; resident state alone is not an inference pass. */
 export async function warmLocalOllama(id: string, digest: string, keepAliveSeconds: number, numCtx?: number, signal?: AbortSignal) {
   const port = localOllamaPort();
-  if (warming.has(port)) throw new LocalOllamaError(409, 'local_busy', 'A local warm-up is already running.');
-  warming.set(port, id);
+  const release = tryAcquireLocalOllamaSlot(port, id, 'warm');
+  if (!release) throw new LocalOllamaError(409, 'local_busy', 'Local Ollama is already serving an inference or warm-up request.');
   const deadline = AbortSignal.any([AbortSignal.timeout(120_000), ...(signal ? [signal] : [])]);
   try {
     const before = await exactModel(port, id, digest, deadline);
@@ -205,6 +211,6 @@ export async function warmLocalOllama(id: string, digest: string, keepAliveSecon
     }
     return { ...after, state: 'resident' as const, generatedTokens: count, loadDurationNs: positiveInt(result.load_duration), requestedContext: numCtx };
   } finally {
-    warming.delete(port);
+    release();
   }
 }

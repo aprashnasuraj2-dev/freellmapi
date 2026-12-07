@@ -43,6 +43,7 @@ import { localOnlyPolicy } from '../lib/local-only-policy.js';
 import { customEndpointKeyIds, NO_KEY } from './custom-endpoint.js';
 import { ManagedLocalOllamaProvider } from '../providers/managed-local-ollama.js';
 import { localOllamaPort } from './local-ollama.js';
+import { tryAcquireLocalOllamaSlot } from '../lib/local-ollama-slot.js';
 import { isDegraded } from './degradation.js';
 import { modelStatsKey, endpointScopeForBaseUrl } from '../lib/endpoint-scope.js';
 import { isToolBenched } from '../lib/tool-capability.js';
@@ -1882,7 +1883,16 @@ function selectKeyForModel(entry: ChainRow, estimatedTokens: number, skipKeys?: 
     const proxyUrl = decryptProxyUrl(key);
     const budget = reserveMonthlyBudget(key.id, estimatedTokens);
     if (!budget.allowed) { note('monthly-budget-cap'); continue; }
-    const leaseId = acquireLease(entry.platform, entry.model_id, key.id, estimatedTokens);
+    const releaseLocal = managedLocal ? tryAcquireLocalOllamaSlot(localOllamaPort(), entry.model_id, 'inference') : undefined;
+    if (managedLocal && !releaseLocal) { budget.release(); note('key-concurrency'); continue; }
+    let leaseId: number;
+    try {
+      leaseId = acquireLease(entry.platform, entry.model_id, key.id, estimatedTokens);
+    } catch (err) {
+      releaseLocal?.();
+      budget.release();
+      throw err;
+    }
     return {
       provider: resolvedProvider,
       modelId: entry.model_id,
@@ -1898,7 +1908,7 @@ function selectKeyForModel(entry: ChainRow, estimatedTokens: number, skipKeys?: 
       endpointScope: entry.endpoint_scope ?? '',
       rpdLimit: limits.rpd,
       tpdLimit: limits.tpd,
-      release: () => { releaseLease(leaseId); budget.release(); },
+      release: () => { releaseLease(leaseId); budget.release(); releaseLocal?.(); },
     };
   }
 

@@ -6,6 +6,7 @@ import { getDb, initDb, getUnifiedApiKey } from '../../db/index.js';
 import { mintDashboardToken } from '../helpers/auth.js';
 import { runCustomModelSync } from '../../services/custom-model-sync.js';
 import { registerCustomModels } from '../../services/custom-model-register.js';
+import { localOllamaSlot } from '../../lib/local-ollama-slot.js';
 
 const DIGEST = 'a'.repeat(64);
 const TAG = 'qwen3:4b';
@@ -17,6 +18,8 @@ let chatCount = 0;
 let primaryCalls: Map<string, number>;
 let primarySuccess = false;
 let proxyCalls = 0;
+let holdNextChat = false;
+let onChatStarted: (() => void) | undefined;
 let lastChatAuthorization: string | undefined;
 let generationBody: Record<string, unknown>;
 let currentDigest = DIGEST;
@@ -30,6 +33,8 @@ beforeEach(async () => {
   primaryCalls = new Map();
   primarySuccess = false;
   proxyCalls = 0;
+  holdNextChat = false;
+  onChatStarted = undefined;
   lastChatAuthorization = undefined;
   generationBody = {};
   currentDigest = DIGEST;
@@ -67,6 +72,11 @@ beforeEach(async () => {
     } else if (req.url === '/v1/chat/completions') {
       chatCount++;
       lastChatAuthorization = req.headers.authorization;
+      if (holdNextChat) {
+        holdNextChat = false;
+        onChatStarted?.();
+        return; // client cancellation closes this deliberately stalled response
+      }
       reply({ id: 'local-fixture', object: 'chat.completion', created: 1, model: TAG,
         choices: [{ index: 0, message: { role: 'assistant', content: 'Local fixture answer.' }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
@@ -90,7 +100,7 @@ afterEach(async () => {
 });
 
 describe('native Ollama dashboard integration', () => {
-  async function withDashboard(run: (post: (path: string, body: unknown, token?: string, headers?: Record<string, string>) => Promise<Response>, token: string) => Promise<void>) {
+  async function withDashboard(run: (post: (path: string, body: unknown, token?: string, headers?: Record<string, string>, signal?: AbortSignal) => Promise<Response>, token: string) => Promise<void>) {
     vi.stubEnv('ENCRYPTION_KEY', '0'.repeat(64));
     initDb(':memory:');
     const token = mintDashboardToken();
@@ -99,8 +109,8 @@ describe('native Ollama dashboard integration', () => {
     if (!server.listening) await new Promise<void>(resolve => server.once('listening', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('no dashboard port');
-    const post = (path: string, body: unknown, auth?: string, headers?: Record<string, string>) => fetch('http://127.0.0.1:' + address.port + (path.startsWith('/') ? path : '/api/keys/local-ollama/' + path), {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: 'Bearer ' + auth } : {}), ...(path === '/v1/messages' ? { 'anthropic-version': '2023-06-01' } : {}), ...headers }, body: JSON.stringify(body),
+    const post = (path: string, body: unknown, auth?: string, headers?: Record<string, string>, signal?: AbortSignal) => fetch('http://127.0.0.1:' + address.port + (path.startsWith('/') ? path : '/api/keys/local-ollama/' + path), {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: 'Bearer ' + auth } : {}), ...(path === '/v1/messages' ? { 'anthropic-version': '2023-06-01' } : {}), ...headers }, body: JSON.stringify(body),
     });
     try { await run(post, token); } finally {
       server.closeAllConnections();
@@ -223,6 +233,41 @@ describe('native Ollama dashboard integration', () => {
       expect(proxyCalls).toBe(0);
     });
   }, 30_000);
+
+  it('admits one managed inference at a time, blocks warm-up and releases the slot on cancellation', async () => {
+    await withDashboard(async (post, token) => {
+      resident = true;
+      expect((await post('register', { models: [{ id: TAG, digest: DIGEST }] }, token)).status).toBe(201);
+      const auth = getUnifiedApiKey();
+      const addr = fixture.address();
+      if (!addr || typeof addr === 'string') throw new Error('missing fixture port');
+      const strict = { 'X-FreeLLM-Routing-Policy': 'local-only' };
+      const body = { model: TAG, max_tokens: 64, messages: [{ role: 'user', content: 'local cancellation fixture' }] };
+      holdNextChat = true;
+      const started = new Promise<void>(resolve => { onChatStarted = resolve; });
+      const controller = new AbortController();
+      const first = post('/v1/chat/completions', body, auth, strict, controller.signal).catch(err => err);
+      try {
+        await Promise.race([started, first.then(() => { throw new Error('first request terminated before dispatch'); })]);
+        expect(localOllamaSlot(addr.port)).toMatchObject({ tag: TAG, kind: 'inference' });
+        const busy = await post('discover', {}, token);
+        expect((await busy.json()).models[0].state).toBe('busy');
+        const blockedWarm = await post('warm', { id: TAG, digest: DIGEST, keepAliveSeconds: 300 }, token);
+        expect(blockedWarm.status).toBe(409);
+        const blockedChat = await post('/v1/chat/completions', body, auth, strict);
+        expect(blockedChat.status, await blockedChat.clone().text()).toBe(429);
+        expect(chatCount).toBe(1);
+        expect(generationCount).toBe(0);
+      } finally {
+        controller.abort();
+        await first;
+      }
+      await vi.waitFor(() => expect(localOllamaSlot(addr.port)).toBeUndefined(), { timeout: 2000, interval: 20 });
+      const recovered = await post('/v1/chat/completions', body, auth, strict);
+      expect(recovered.status, await recovered.clone().text()).toBe(200);
+      expect(chatCount).toBe(2);
+    });
+  }, 15_000);
 
   it('rejects unsupported local-only routes, invalid policy values and Fusion before dispatch', async () => {
     await withDashboard(async (post) => {

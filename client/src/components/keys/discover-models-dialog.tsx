@@ -28,7 +28,7 @@ export interface DiscoveredModel {
   runtimeContextWindow?: number
   supportsTools?: boolean
   supportsVision?: boolean
-  state?: 'cold' | 'resident' | 'loading' | 'excluded' | 'unverified'
+  state?: 'cold' | 'resident' | 'loading' | 'busy' | 'excluded' | 'unverified'
   selectable?: boolean
   reason?: string
   /** Approximate context window in tokens when the upstream advertises one. */
