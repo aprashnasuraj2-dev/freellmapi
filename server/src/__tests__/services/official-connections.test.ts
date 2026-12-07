@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { officialProviderForKey, probeOfficialConnection, parseOpenRouterPriceCatalog, previewOpenRouterCatalog, parseVisibleCatalog, previewOfficialCatalog } from '../../services/official-connections.js';
+import { officialProviderForKey, probeOfficialConnection, parseOpenRouterPriceCatalog, previewOpenRouterCatalog, parseVisibleCatalog, previewOfficialCatalog, parseFreeModelDailyRequests } from '../../services/official-connections.js';
 
 const secret = 'fixture-secret-not-a-real-key';
 const mock = (response: Response, google: boolean = true) => ({
@@ -72,6 +72,26 @@ describe('expanded official API-key metadata probes', () => {
     expect(result).toMatchObject({ status: 'credential_accepted', visibleModelCount: 2, inferencePermission: 'unverified', freeEligibility: 'unknown' });
     expect(JSON.stringify(result)).not.toContain(secret);
     expect(deps.fetchBalance).not.toHaveBeenCalled();
+  });
+  it('reports an authenticated free daily counter independently of credit and permissions', async () => {
+    const deps = { ...mock(new Response('{}')), fetchMetadata: vi.fn(async () => Response.json({ data: {
+      limit: 12, limit_remaining: 3, label: secret, free_model_daily_requests: { limit: 50, used: 38, remaining: 12 },
+    } })) };
+    const result = await probeOfficialConnection('openrouter', secret, undefined, deps);
+    expect(result).toMatchObject({ status: 'credential_accepted', freeEligibility: 'unknown', inferencePermission: 'unverified',
+      freeModelDailyRequests: { limit: 50, used: 38, remaining: 12, observedFrom: expect.any(String) } });
+    expect(JSON.stringify(result)).not.toContain(secret);
+  });
+  it('rejects malformed, inconsistent or cross-midnight free allowance snapshots', () => {
+    const start = Date.parse('2026-12-07T12:00:00Z');
+    for (const row of [null, { limit: 50, used: 1, remaining: 50 }, { limit: '50', used: 1, remaining: 49 },
+      { limit: 50, used: -1, remaining: 51 }, { limit: 50, used: 0.5, remaining: 49.5 }]) {
+      expect(parseFreeModelDailyRequests(row, start, start + 100)).toBeUndefined();
+    }
+    expect(parseFreeModelDailyRequests({ limit: 50, used: 51, remaining: 0 }, start, start + 100)).toEqual({
+      limit: 50, used: 51, remaining: 0, observedFrom: new Date(start).toISOString(),
+    });
+    expect(parseFreeModelDailyRequests({ limit: 50, used: 1, remaining: 49 }, start, start + 86400000)).toBeUndefined();
   });
   it('keeps OpenRouter key budget distinct from free eligibility', async () => {
     const deps = { ...mock(new Response('{}')), fetchMetadata: vi.fn(async () => Response.json({ data: { limit: 12, limit_remaining: 3, label: secret, is_free_tier: true } })) };
