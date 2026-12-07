@@ -52,6 +52,7 @@ export function officialProviderForKey(platform: string, baseUrl: string | null)
 type ProbeStatus = 'credential_accepted' | 'credential_rejected' | 'balance_available' | 'insufficient_balance'
   | 'throttled' | 'permission_unverified' | 'inconclusive' | 'unavailable';
 interface Balance { currency: 'CNY' | 'USD'; total: string; granted: string; toppedUp: string }
+export interface FreeModelDailyRequests { limit: number; used: number; remaining: number; observedFrom: string }
 export interface OfficialProbe {
   provider: OfficialProvider;
   status: ProbeStatus;
@@ -65,6 +66,7 @@ export interface OfficialProbe {
   visibleModelCount?: number;
   keyLimitUsd?: number | null;
   keyRemainingUsd?: number | null;
+  freeModelDailyRequests?: FreeModelDailyRequests;
 }
 
 interface ProbeDependencies {
@@ -123,9 +125,26 @@ async function boundedJson(response: Response, maxBytes = 64 * 1024): Promise<un
   } finally { await reader.cancel().catch(() => {}); }
 }
 
+// The documented counter is account quota evidence, not proof of inference
+// permission, spending authorization, or membership of other credentials.
+export function parseFreeModelDailyRequests(value: unknown, startedAt: number, finishedAt: number): FreeModelDailyRequests | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const row = value as Record<string, unknown>;
+  const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  if (!count(row.limit) || !count(row.used) || !count(row.remaining)) return undefined;
+  if (row.remaining !== Math.max(0, row.limit - row.used)) return undefined;
+  const start = new Date(startedAt);
+  const end = new Date(finishedAt);
+  if (!Number.isFinite(startedAt) || !Number.isFinite(finishedAt) || finishedAt < startedAt
+    || start.toISOString().slice(0, 10) !== end.toISOString().slice(0, 10)) return undefined;
+  // The request began before the provider measured this value. Using the
+  // start as the local reconciliation boundary is intentionally conservative.
+  return { limit: row.limit, used: row.used, remaining: row.remaining, observedFrom: start.toISOString() };
+}
+
 export async function probeOfficialConnection(provider: OfficialProvider, secret: string, signal?: AbortSignal,
   dependencies: ProbeDependencies = defaults): Promise<OfficialProbe> {
-  const result = (status: ProbeStatus, extra: Partial<Pick<OfficialProbe, 'balances' | 'upstreamStatus' | 'visibleModelCount' | 'keyLimitUsd' | 'keyRemainingUsd'>> = {}): OfficialProbe => ({
+  const result = (status: ProbeStatus, extra: Partial<Pick<OfficialProbe, 'balances' | 'upstreamStatus' | 'visibleModelCount' | 'keyLimitUsd' | 'keyRemainingUsd' | 'freeModelDailyRequests'>> = {}): OfficialProbe => ({
     provider, status, checkedAt: new Date().toISOString(), inferencePermission: 'unverified', freeEligibility: 'unknown', ...extra,
   });
   try {
@@ -137,6 +156,7 @@ export async function probeOfficialConnection(provider: OfficialProvider, secret
       return result(validation === true ? 'credential_accepted' : 'credential_rejected');
     }
     const deadline = AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]);
+    const startedAt = Date.now();
     const response = provider === 'deepseek' ? await dependencies.fetchBalance(secret, deadline)
       : await (dependencies.fetchMetadata ? dependencies.fetchMetadata(provider, secret, deadline) : Promise.reject(new Error('Metadata transport unavailable')));
     if (!response.ok) {
@@ -158,7 +178,8 @@ export async function probeOfficialConnection(provider: OfficialProvider, secret
         const keyLimitUsd = money(row.limit);
         const keyRemainingUsd = money(row.limit_remaining);
         if (keyLimitUsd === undefined || keyRemainingUsd === undefined) return result('inconclusive', { upstreamStatus: response.status });
-        return result('credential_accepted', { upstreamStatus: response.status, keyLimitUsd, keyRemainingUsd });
+        const freeModelDailyRequests = parseFreeModelDailyRequests(row.free_model_daily_requests, startedAt, Date.now());
+        return result('credential_accepted', { upstreamStatus: response.status, keyLimitUsd, keyRemainingUsd, freeModelDailyRequests });
       }
       if (!Array.isArray(body?.data) || !body.data.every(row => row && typeof row === 'object' && typeof (row as { id?: unknown }).id === 'string' && (row as { id: string }).id.length > 0)) {
         return result('inconclusive', { upstreamStatus: response.status });
