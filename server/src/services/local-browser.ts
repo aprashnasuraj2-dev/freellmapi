@@ -43,7 +43,7 @@ export async function browsePublicPage(raw: unknown, signal?: AbortSignal) {
       for (const key of ['SystemRoot','WINDIR','TEMP','TMP','TMPDIR','HOME','USERPROFILE','APPDATA','LOCALAPPDATA','LANG','LC_ALL']) {
         if (process.env[key] !== undefined) env[key] = process.env[key];
       }
-      const child = spawn(bin, ['fetch', url, '--dump', 'markdown', '--timeout', '20'], {
+      const child = spawn(bin, ['fetch', url, '--dump', 'markdown', '--timeout', '20', '--obey-robots'], {
         shell: false, windowsHide: true, cwd: path.dirname(bin), env, stdio: ['ignore','pipe','ignore'],
       });
       const chunks: Buffer[] = [];
