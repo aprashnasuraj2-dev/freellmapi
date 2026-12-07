@@ -23,7 +23,7 @@
     "dist:mac:x64": "npm run build:all && npm run stage:client && electron-builder --mac --x64 --publish never",
     "dist:win": "npm run build:all && npm run stage:client && electron-builder --win --x64 --publish never",
     "dist:win:experimental": "node scripts/build-experimental-win.mjs",
-    "package:win:experimental": "electron-builder --config electron-builder.experimental.yml --win --x64 --publish never",
+    "package:win:experimental": "node scripts/package-experimental-win.mjs",
     "dist:store": "npm run build:all && npm run stage:client && electron-builder --win appx --x64 -c.directories.buildResources=store-assets -c.directories.output=dist-store --publish never",
     "dist:linux": "npm run build:all && npm run stage:client && electron-builder --linux --x64 --publish never",
     "test": "vitest run",
