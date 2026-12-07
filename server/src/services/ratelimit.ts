@@ -248,7 +248,11 @@ function provisionalProviderTokens(platform: string, keyId: number, now: number)
   pruneLeases(now);
   let total = 0;
   for (const lease of leases.values()) {
-    if (lease.platform === platform && lease.keyId === keyId) total += lease.tokens;
+    // A shared pool charges each in-flight model at its own multiplier,
+    // not the multiplier of the next request seeking admission.
+    if (lease.platform === platform && lease.keyId === keyId) {
+      total += providerBilledTokens(platform, lease.modelId, lease.tokens);
+    }
   }
   return total;
 }
@@ -853,7 +857,7 @@ export function canUseProviderTokens(
   const cap = getProviderDailyTokenCap(platform);
   if (cap === null) return true;
   const used = providerDailyTokenCount(platform, keyId, now)
-    + providerBilledTokens(platform, modelId, provisionalProviderTokens(platform, keyId, now));
+    + provisionalProviderTokens(platform, keyId, now);
   return used + providerBilledTokens(platform, modelId, estimatedTokens) <= cap;
 }
 
