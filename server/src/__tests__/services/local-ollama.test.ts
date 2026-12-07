@@ -318,8 +318,8 @@ describe('native Ollama dashboard integration', () => {
       expect(localOllamaSlot(addr.port)).toBeUndefined();
       const auth = getUnifiedApiKey();
       const body = { model: 'auto:local-policy', max_tokens: 64, temperature: 0,
-        messages: [{ role: 'user', content: 'local policy replay isolation fixture' }] };
-      const replay = { 'X-FreeLLM-Cache': 'force', 'Idempotency-Key': 'local-policy-fixture' };
+        messages: [{ role: 'user', content: 'local policy replay isolation fixture ' + policy }] };
+      const replay = { 'X-FreeLLM-Cache': 'force', 'Idempotency-Key': 'local-policy-fixture-' + policy };
       const strict = { ...replay, 'X-FreeLLM-Routing-Policy': policy, 'X-FreeLLM-Compress': 'aggressive' };
       const normal = await post('/v1/chat/completions', body, auth, replay);
       expect(normal.status, await normal.clone().text()).toBe(200);
@@ -335,7 +335,7 @@ describe('native Ollama dashboard integration', () => {
       const anthropic = await post('/v1/messages', { model: body.model, max_tokens: 64, messages: body.messages }, auth, strict);
       expect(anthropic.status, await anthropic.clone().text()).toBe(200);
       expect((await anthropic.json()).content).toEqual(expect.arrayContaining([{ type: 'text', text: 'Local fixture answer.' }]));
-      const responses = await post('/v1/responses', { model: body.model, input: 'local policy Responses fixture', max_output_tokens: 64 }, auth, strict);
+      const responses = await post('/v1/responses', { model: body.model, input: 'local policy Responses fixture ' + policy, max_output_tokens: 64 }, auth, strict);
       expect(responses.status, await responses.clone().text()).toBe(200);
       expect(responses.headers.get('X-Routed-Via')).toContain(TAG);
       expect(chatCount).toBe(3);
