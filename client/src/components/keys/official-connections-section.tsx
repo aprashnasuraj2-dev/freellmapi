@@ -18,6 +18,7 @@ interface Account {
 }
 interface Inventory { providers: Provider[]; accounts: Account[] }
 interface CatalogPreview {
+  provider: Provider['id']
   checkedAt: string
   truncated: boolean
   models: { id: string; contextWindow?: number; maxOutputTokens?: number; advertisedTools: boolean; pricing: 'advertised_zero' | 'advertised_nonzero' | 'unknown' }[]
@@ -97,11 +98,11 @@ export function OfficialConnectionsSection({ onAddProvider }: { onAddProvider: (
                     {probe.isPending && probe.variables === account.keyId ? 'Checking…' : 'Check account'}
                   </Button>
                 </div>
-                {provider.id === 'openrouter' && <Button type="button" size="sm" variant="outline" disabled={probe.isPending || catalog.isPending} onClick={() => catalog.mutate(account.keyId)}>{catalog.isPending && catalog.variables === account.keyId ? 'Reading catalog…' : 'Preview zero-price models'}</Button>}
+                <Button type="button" size="sm" variant="outline" disabled={probe.isPending || catalog.isPending} onClick={() => catalog.mutate(account.keyId)}>{catalog.isPending && catalog.variables === account.keyId ? 'Reading catalog…' : provider.id === 'openrouter' ? 'Preview catalog and prices' : 'Preview visible models'}</Button>
                 {catalogs[account.keyId] && <div className="rounded border p-2 text-xs space-y-1">
-                  <p>{catalogs[account.keyId].models.filter(m => m.pricing === 'advertised_zero').length} advertised-zero candidates / {catalogs[account.keyId].models.length} catalog entries</p>
-                  <p className="text-muted-foreground">{new Date(catalogs[account.keyId].checkedAt).toLocaleString()} · Account quota, tool compatibility and actual inference remain unverified. No routes activated.{catalogs[account.keyId].truncated ? ' Catalog may be incomplete.' : ''}</p>
-                  <div className="max-h-48 overflow-auto space-y-1">{catalogs[account.keyId].models.filter(m => m.pricing === 'advertised_zero').map(m => <p key={m.id} className="break-all">{m.id} · {m.contextWindow ?? '?'} context{m.advertisedTools ? ' · tools advertised' : ''}</p>)}</div>
+                  <p>{catalogs[account.keyId].models.length} catalog entries · {catalogs[account.keyId].models.filter(m => m.pricing === 'advertised_zero').length} advertised-zero · {catalogs[account.keyId].models.filter(m => m.pricing === 'unknown').length} unknown price</p>
+                  <p className="text-muted-foreground">{new Date(catalogs[account.keyId].checkedAt).toLocaleString()} · Account quota, tool compatibility and actual inference remain unverified. No routes activated.{catalogs[account.keyId].truncated ? ' Catalog may be incomplete (bounded first page).' : ''}</p>
+                  <div className="max-h-48 overflow-auto space-y-1">{catalogs[account.keyId].models.map(m => <p key={m.id} className="break-all">{m.id} · {m.pricing.replaceAll('_', ' ')}{m.contextWindow ? ' · ' + m.contextWindow + ' context' : ''}{m.maxOutputTokens ? ' · ' + m.maxOutputTokens + ' max output' : ''}{m.advertisedTools ? ' · tools advertised' : ''}</p>)}</div>
                 </div>}
                 {results[account.keyId] && <div className="text-xs text-muted-foreground">
                   <p>{results[account.keyId].status.replaceAll('_', ' ')} · {new Date(results[account.keyId].checkedAt).toLocaleTimeString()}</p>
