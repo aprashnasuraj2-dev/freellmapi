@@ -48,6 +48,7 @@ import {
 import { invalidToolArgumentsError } from '../../lib/tool-validate.js';
 import { providerHttpError, providerRequestError } from '../../providers/base.js';
 import { getAllPenalties } from '../../services/router.js';
+import { isOnCooldown } from '../../services/ratelimit.js';
 import type { RouteResult } from '../../services/router.js';
 
 // Distinct keyId AND modelDbId per fake route: the router's penalty map and the
@@ -91,6 +92,55 @@ beforeEach(() => {
   getDb().prepare('DELETE FROM rate_limit_cooldowns').run();
   resetEmptyCompletionStreaks();
   resetTruncationStreaks();
+});
+
+describe('OpenRouter free request attempt accounting', () => {
+  const count = (route: RouteResult) => (getDb().prepare(
+    "SELECT COUNT(*) AS n FROM rate_limit_usage WHERE platform = ? AND model_id = ? AND key_id = ? AND kind = 'request'",
+  ).get(route.platform, route.modelId, route.keyId) as { n: number }).n;
+
+  it('counts a failed attempt and a successful retry exactly once each without clearing the failure cooldown', async () => {
+    const failed = fakeRoute({ platform: 'openrouter', modelId: 'fixture/a:free' });
+    const successful = fakeRoute({ platform: 'openrouter', modelId: 'fixture/b:free' });
+    await runFallbackLoop(hooksSkeleton({
+      route: attempt => attempt === 0 ? failed : successful,
+      dispatch: async (route, attempt) => {
+        if (attempt === 0) throw Object.assign(new Error('rate limit'), { status: 429 });
+        recordUpstreamSuccess(route, 100);
+        return 'done';
+      },
+    }));
+    expect(count(failed)).toBe(1);
+    expect(count(successful)).toBe(1);
+    expect(isOnCooldown(failed.platform, failed.modelId, failed.keyId)).toBe(true);
+  });
+
+  it('counts client-aborted and committed free attempts but not unrelated failed paid-model attempts', async () => {
+    const canceled = fakeRoute({ platform: 'openrouter', modelId: 'fixture/a:free' });
+    const committed = fakeRoute({ platform: 'openrouter', modelId: 'openrouter/free' });
+    const paid = fakeRoute({ platform: 'openrouter', modelId: 'fixture/paid' });
+    await runFallbackLoop(hooksSkeleton({
+      route: () => canceled, dispatch: async () => { throw newClientAbortError(); },
+    }));
+    await runFallbackLoop(hooksSkeleton({ route: () => committed, dispatch: async () => 'committed' }));
+    await runFallbackLoop(hooksSkeleton({
+      route: () => paid, maxRetries: 1,
+      dispatch: async () => { throw Object.assign(new Error('rate limit'), { status: 429 }); },
+    }));
+    expect(count(canceled)).toBe(1);
+    expect(count(committed)).toBe(1);
+    expect(count(paid)).toBe(0);
+  });
+
+  it('does not suppress counts when a route object is reused in a later request', async () => {
+    const route = fakeRoute({ platform: 'openrouter', modelId: 'fixture/a:free' });
+    const hooks = hooksSkeleton({
+      route: () => route, dispatch: async selected => { recordUpstreamSuccess(selected, 10); return 'done'; },
+    });
+    await runFallbackLoop(hooks);
+    await runFallbackLoop(hooks);
+    expect(count(route)).toBe(2);
+  });
 });
 
 describe('isKeyAuthError (401 = key-fatal, rotate instead of 502)', () => {
