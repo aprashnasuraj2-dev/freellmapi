@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch } from '@/lib/api'
+import { useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 
 type Adapter = { platform: string; name: string; keyless: boolean; totalModels: number; enabledModels: number; catalogModels: number; configuredKeys: number; usableKeys: number }
@@ -11,6 +12,7 @@ type Search = {results:{title:string;url:string;content:string}[]}
 export function FreeResourcePanel() {
   const bridge = (window as Window & { __FREEAPI_SURAJ__?: { chooseBrowser?: () => Promise<boolean>; setSearchPort?: (port: number | null) => Promise<boolean> } }).__FREEAPI_SURAJ__
   const experimental = !!bridge
+  const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [inventory, setInventory] = useState<Inventory>()
   const [browser, setBrowser] = useState<BrowserStatus>()
@@ -21,6 +23,7 @@ export function FreeResourcePanel() {
   const [page, setPage] = useState<Page>()
   const [search, setSearch] = useState<Search>()
   const [error, setError] = useState('')
+  const [syncSummary, setSyncSummary] = useState('')
   const [busy, setBusy] = useState(false)
   const active = useRef<AbortController | undefined>(undefined)
   async function refresh(signal: AbortSignal) {
@@ -60,9 +63,11 @@ export function FreeResourcePanel() {
       {inventory?.catalog.lastError && <p className="text-xs text-destructive">Last sync error: {inventory.catalog.lastError}</p>}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" disabled={busy} onClick={()=>void run(refresh)}>Refresh inventory</Button>
-        <Button size="sm" variant="outline" disabled={busy} onClick={()=>void run(async signal=>{ const result = await apiFetch<{ok:boolean;detail?:string}>('/api/free-tier/resources/sync',{method:'POST',signal}); await refresh(signal); if (!result.ok) throw Error(result.detail ?? 'Catalog sync failed') })}>Sync catalog</Button>
-        <Button size="sm" variant="outline" disabled={busy || !inventory?.availableKeyless.length} onClick={()=>void run(async signal=>{await apiFetch('/api/free-tier/resources/enable-keyless',{method:'POST',signal}); await refresh(signal)})}>Enable {inventory?.availableKeyless.length ?? 0} available keyless providers</Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={()=>void run(async signal=>{ const result = await apiFetch<{ok:boolean;detail?:string}>('/api/free-tier/resources/sync',{method:'POST',signal}); await refresh(signal); if (!result.ok) throw Error(result.detail ?? 'Catalog sync failed'); void queryClient.invalidateQueries(); setSyncSummary('Catalog refresh complete.') })}>Sync catalog</Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={()=>void run(async signal=>{const result=await apiFetch<{endpoints:number;added:number;paidSkipped:number;failedEndpoints:number}>('/api/free-tier/resources/custom-sync',{method:'POST',signal}); await refresh(signal); void queryClient.invalidateQueries(); setSyncSummary(result.endpoints+' custom endpoints · '+result.added+' added · '+result.paidSkipped+' price/filter exclusions · '+result.failedEndpoints+' failed')})}>Sync custom models</Button>
+        <Button size="sm" variant="outline" disabled={busy || !inventory?.availableKeyless.length} onClick={()=>void run(async signal=>{await apiFetch('/api/free-tier/resources/enable-keyless',{method:'POST',signal}); await refresh(signal); void queryClient.invalidateQueries()})}>Enable {inventory?.availableKeyless.length ?? 0} available keyless providers</Button>
       </div>
+      {syncSummary && <p role="status" className="text-xs">{syncSummary}</p>}
       <input className="w-full rounded border bg-background p-2 text-xs" placeholder="Filter providers" value={filter} onChange={e=>setFilter(e.target.value)}/>
       <div className="max-h-52 overflow-auto text-xs">
         <table className="w-full"><thead><tr><th className="text-left">Provider</th><th>Keyless</th><th>Models</th><th>Keys</th></tr></thead><tbody>{visible.map(p=><tr className="border-t" key={p.platform}><td>{p.name}</td><td className="text-center">{p.keyless?'Yes':'—'}</td><td className="text-center">{p.enabledModels}/{p.totalModels}</td><td className="text-center">{p.usableKeys}/{p.configuredKeys}</td></tr>)}</tbody></table>
