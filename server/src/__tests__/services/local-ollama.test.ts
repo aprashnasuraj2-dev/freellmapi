@@ -1,6 +1,10 @@
 import http from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { discoverLocalOllama, inspectLocalOllamaModel, warmLocalOllama } from '../../services/local-ollama.js';
+import { createApp } from '../../app.js';
+import { getDb, initDb, getUnifiedApiKey } from '../../db/index.js';
+import { mintDashboardToken } from '../helpers/auth.js';
+import { runCustomModelSync } from '../../services/custom-model-sync.js';
 
 const DIGEST = 'a'.repeat(64);
 const TAG = 'qwen3:4b';
@@ -49,6 +53,60 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   fixture.closeAllConnections();
   await new Promise<void>(resolve => fixture.close(() => resolve()));
+});
+
+describe('native Ollama dashboard integration', () => {
+  async function withDashboard(run: (post: (path: string, body: unknown, token?: string) => Promise<Response>, token: string) => Promise<void>) {
+    vi.stubEnv('ENCRYPTION_KEY', '0'.repeat(64));
+    initDb(':memory:');
+    const token = mintDashboardToken();
+    const app = createApp();
+    const server = app.listen(0, '127.0.0.1');
+    if (!server.listening) await new Promise<void>(resolve => server.once('listening', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no dashboard port');
+    const post = (path: string, body: unknown, auth?: string) => fetch('http://127.0.0.1:' + address.port + '/api/keys/local-ollama/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: 'Bearer ' + auth } : {}) }, body: JSON.stringify(body),
+    });
+    try { await run(post, token); } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
+
+  it('requires dashboard authorization and rejects stale/cloud identities before registration', async () => {
+    await withDashboard(async (post, token) => {
+      expect((await post('discover', {})).status).toBe(401);
+      expect((await post('discover', {}, getUnifiedApiKey())).status).toBe(401);
+      expect((await post('register', { models: [{ id: TAG, digest: 'b'.repeat(64) }] }, token)).status).toBe(409);
+      expect((await post('register', { models: [{ id: 'qwen:cloud', digest: DIGEST }] }, token)).status).toBe(422);
+      expect(getDb().prepare('SELECT COUNT(*) AS n FROM local_ollama_models').get()).toEqual({ n: 0 });
+    });
+  });
+
+  it('persists the exact revision, updates measured context after warm-up, and skips generic discovery', async () => {
+    await withDashboard(async (post, token) => {
+      const discovered = await post('discover', {}, token);
+      expect(discovered.status).toBe(200);
+      expect((await discovered.json()).models[0]).toMatchObject({ id: TAG, digest: DIGEST, registered: false });
+      const response = await post('register', { models: [{ id: TAG, digest: DIGEST }] }, token);
+      expect(response.status).toBe(201);
+      expect(await response.json()).toMatchObject({ created: 1 });
+      const row = () => getDb().prepare(`
+        SELECT l.digest, l.model_context_window, l.runtime_context_window, m.context_window, m.supports_tools, m.supports_vision
+        FROM local_ollama_models l JOIN models m ON m.id = l.model_db_id WHERE m.model_id = ?
+      `).get(TAG);
+      expect(row()).toEqual({ digest: DIGEST, model_context_window: 32768, runtime_context_window: null, context_window: null, supports_tools: 1, supports_vision: 0 });
+      const warmed = await post('warm', { id: TAG, digest: DIGEST, keepAliveSeconds: 300 }, token);
+      expect(warmed.status).toBe(200);
+      expect(row()).toMatchObject({ runtime_context_window: 4096, context_window: 4096 });
+      expect(await runCustomModelSync(getDb())).toMatchObject({ endpoints: 1, added: 0, failures: [] });
+      currentDigest = 'b'.repeat(64);
+      const changed = await post('discover', {}, token);
+      expect((await changed.json()).models[0]).toMatchObject({ registered: true, identityChanged: true, selectable: false, registeredDigest: DIGEST });
+      expect(row()).toMatchObject({ digest: DIGEST });
+    });
+  });
 });
 
 describe('native local Ollama', () => {

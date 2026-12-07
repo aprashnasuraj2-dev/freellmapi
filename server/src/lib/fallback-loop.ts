@@ -1964,6 +1964,10 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     };
     if ((strictDeadline || attempt > 1) && budgetMs > 0 && hooks.abortInFlight) {
       const remaining = budgetMs - elapsedBudgetMs();
+      if (strictDeadline && remaining <= 0) {
+        onExhausted(deadlineExhaustion(budgetMs), { attempts, timedOut: true });
+        return;
+      }
       if (remaining > 0) {
         hedgeTimer = setTimeout(() => {
           hedgeTimer = undefined;
