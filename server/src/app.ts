@@ -1,4 +1,6 @@
 import { markGatewayIngress, gatewayDeadlineMiddleware } from './lib/gateway-deadline.js';
+import { createGatewayQueueMiddleware } from './lib/gateway-queue.js';
+import { resolveAuth } from './lib/system-prompt.js';
 import express from 'express';
 import compression from 'compression';
 import cors from 'cors';
@@ -12,7 +14,7 @@ import { clientProfilesRouter } from './routes/client-profiles.js';
 import { conversationsRouter } from './routes/conversations.js';
 import { logsRouter } from './routes/logs.js';
 import { modelsRouter } from './routes/models.js';
-import { proxyRouter } from './routes/proxy.js';
+import { proxyRouter, extractApiToken } from './routes/proxy.js';
 import { responsesRouter } from './routes/responses.js';
 import { anthropicRouter } from './routes/anthropic.js';
 import { fallbackRouter } from './routes/fallback.js';
@@ -372,6 +374,7 @@ export function createApp(config?: Config) {
   // it throttles unauthenticated brute-force / flood attempts before any
   // routing work. Tune via PROXY_RATE_LIMIT_RPM; 0 disables it.
   app.use('/v1', createProxyRateLimiter(cfg.proxyRateLimitRpm));
+  app.use('/v1', createGatewayQueueMiddleware(req => resolveAuth(extractApiToken(req)) !== null));
   // Anthropic-compatible Messages API (`POST /v1/messages`, `/count_tokens`) for
   // Claude Code and anything else speaking the Anthropic SDK. Mounted BEFORE the
   // OpenAI router so it can content-negotiate `GET /v1/models` (Anthropic shape
