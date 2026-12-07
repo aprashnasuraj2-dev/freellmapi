@@ -17,6 +17,11 @@ interface Account {
   storedHealth: string
 }
 interface Inventory { providers: Provider[]; accounts: Account[] }
+interface CatalogPreview {
+  checkedAt: string
+  truncated: boolean
+  models: { id: string; contextWindow?: number; maxOutputTokens?: number; advertisedTools: boolean; pricing: 'advertised_zero' | 'advertised_nonzero' | 'unknown' }[]
+}
 interface Probe {
   status: string
   checkedAt: string
@@ -28,6 +33,11 @@ interface Probe {
 
 export function OfficialConnectionsSection({ onAddProvider }: { onAddProvider: (provider: 'google' | 'custom' | 'groq' | 'nvidia' | 'openrouter') => void }) {
   const [results, setResults] = useState<Record<number, Probe>>({})
+  const [catalogs, setCatalogs] = useState<Record<number, CatalogPreview>>({})
+  const catalog = useMutation<CatalogPreview, Error, number>({
+    mutationFn: id => apiFetch('/api/keys/official-connections/' + id + '/catalog-preview', { method: 'POST' }),
+    onSuccess: (result, id) => setCatalogs(previous => ({ ...previous, [id]: result })),
+  })
   const query = useQuery<Inventory>({
     queryKey: ['keys', 'official-connections'],
     queryFn: () => apiFetch('/api/keys/official-connections'),
@@ -58,11 +68,17 @@ export function OfficialConnectionsSection({ onAddProvider }: { onAddProvider: (
               <div className="border-t pt-2 space-y-1" key={account.keyId}>
                 <div className="flex items-center justify-between gap-2">
                   <span>Credential #{account.keyId} · {account.enabled ? account.storedHealth : 'disabled'}</span>
-                  <Button type="button" size="sm" variant="outline" disabled={!account.enabled || probe.isPending}
+                  <Button type="button" size="sm" variant="outline" disabled={!account.enabled || probe.isPending || catalog.isPending}
                     onClick={() => probe.mutate(account.keyId)}>
                     {probe.isPending && probe.variables === account.keyId ? 'Checking…' : 'Check account'}
                   </Button>
                 </div>
+                {provider.id === 'openrouter' && <Button type="button" size="sm" variant="outline" disabled={!account.enabled || probe.isPending || catalog.isPending} onClick={() => catalog.mutate(account.keyId)}>{catalog.isPending && catalog.variables === account.keyId ? 'Reading catalog…' : 'Preview zero-price models'}</Button>}
+                {catalogs[account.keyId] && <div className="rounded border p-2 text-xs space-y-1">
+                  <p>{catalogs[account.keyId].models.filter(m => m.pricing === 'advertised_zero').length} advertised-zero candidates / {catalogs[account.keyId].models.length} catalog entries</p>
+                  <p className="text-muted-foreground">{new Date(catalogs[account.keyId].checkedAt).toLocaleString()} · Account quota, tool compatibility and actual inference remain unverified. No routes activated.{catalogs[account.keyId].truncated ? ' Catalog may be incomplete.' : ''}</p>
+                  <div className="max-h-48 overflow-auto space-y-1">{catalogs[account.keyId].models.filter(m => m.pricing === 'advertised_zero').map(m => <p key={m.id} className="break-all">{m.id} · {m.contextWindow ?? '?'} context{m.advertisedTools ? ' · tools advertised' : ''}</p>)}</div>
+                </div>}
                 {results[account.keyId] && <div className="text-xs text-muted-foreground">
                   <p>{results[account.keyId].status.replaceAll('_', ' ')} · {new Date(results[account.keyId].checkedAt).toLocaleTimeString()}</p>
                   {results[account.keyId].visibleModelCount !== undefined && <p>{results[account.keyId].visibleModelCount} catalog entries; inference unverified.</p>}
@@ -75,6 +91,7 @@ export function OfficialConnectionsSection({ onAddProvider }: { onAddProvider: (
           </div>
         ))}
       </div>
+      {catalog.isError && <p className="text-xs text-destructive">Catalog preview failed; no routes were changed.</p>}
       {probe.isError && <p className="text-xs text-destructive">Account check failed. Confirm the credential is enabled and try again.</p>}
     </section>
   )

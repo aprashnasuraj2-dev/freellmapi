@@ -175,3 +175,78 @@ export async function probeOfficialConnection(provider: OfficialProvider, secret
     return result('inconclusive');
   }
 }
+
+
+// Catalog pricing is advisory evidence, never an authorization or a routing
+// decision. In particular a public catalog is not an account's actual quota.
+export interface CatalogPriceRow {
+  id: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  advertisedTools: boolean;
+  pricing: 'advertised_zero' | 'advertised_nonzero' | 'unknown';
+}
+export interface CatalogPricePreview {
+  provider: 'openrouter';
+  checkedAt: string;
+  source: 'https://openrouter.ai/api/v1/models';
+  models: CatalogPriceRow[];
+  truncated: boolean;
+  inferencePermission: 'unverified';
+  freeEligibility: 'unknown';
+}
+const catalogUrl = 'https://openrouter.ai/api/v1/models' as const;
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+const positiveInt = (value: unknown): number | undefined => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+function priceClass(value: unknown): CatalogPriceRow['pricing'] {
+  const row = asRecord(value);
+  if (!row) return 'unknown';
+  // Parse decimal text without IEEE-754 underflow turning a positive amount
+  // into zero. Missing per-request cost and unrecognized types fail closed.
+  const vals = Object.values(row);
+  const decimal = (v: unknown): v is string => typeof v === 'string' && /^\d{1,20}(?:\.\d{1,40})?$/.test(v);
+  const zero = (v: string) => /^0+(?:\.0+)?$/.test(v);
+  if (vals.some(v => decimal(v) && !zero(v))) return 'advertised_nonzero';
+  if (!['prompt', 'completion', 'request'].every(k => decimal(row[k])) || !vals.every(decimal)) return 'unknown';
+  return vals.every(zero) ? 'advertised_zero' : 'unknown';
+}
+
+export function parseOpenRouterPriceCatalog(payload: unknown): Pick<CatalogPricePreview, 'models' | 'truncated'> {
+  const rows = asRecord(payload)?.data;
+  if (!Array.isArray(rows)) throw new Error('Catalog is not a model list');
+  const models = new Map<string, CatalogPriceRow>();
+  // Ambiguous duplicate IDs must never inherit the most favorable price.
+  for (const value of rows.slice(0, 1000)) {
+    const row = asRecord(value);
+    const id = row?.id;
+    if (!row || typeof id !== 'string' || id.length > 200 || !/^[a-zA-Z0-9_.:-]+\/[a-zA-Z0-9_.:-]+$/.test(id)) continue;
+    const next: CatalogPriceRow = {
+      id, contextWindow: positiveInt(row.context_length),
+      maxOutputTokens: positiveInt(asRecord(row.top_provider)?.max_completion_tokens),
+      advertisedTools: Array.isArray(row.supported_parameters) && row.supported_parameters.includes('tools'),
+      pricing: priceClass(row.pricing),
+    };
+    if (models.has(id)) models.set(id, { id, advertisedTools: false, pricing: 'unknown' });
+    else models.set(id, next);
+  }
+  return { models: [...models.values()].sort((a, b) => a.id.localeCompare(b.id)), truncated: rows.length >= 1000 };
+}
+
+export async function previewOpenRouterCatalog(secret: string, signal?: AbortSignal,
+  request: (secret: string, signal: AbortSignal) => Promise<Response> = (key, abort) =>
+    proxyFetch(catalogUrl + '?limit=1000', { method: 'GET', redirect: 'manual',
+      headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' }, signal: abort }, 'openrouter', 'unknown', 10_000),
+): Promise<CatalogPricePreview> {
+  const deadline = AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]);
+  deadline.throwIfAborted();
+  const response = await request(secret, deadline);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('Catalog request failed');
+  }
+  const parsed = parseOpenRouterPriceCatalog(await boundedJson(response, 4 * 1024 * 1024));
+  deadline.throwIfAborted();
+  return { provider: 'openrouter', source: catalogUrl, checkedAt: new Date().toISOString(),
+    ...parsed, inferencePermission: 'unverified', freeEligibility: 'unknown' };
+}

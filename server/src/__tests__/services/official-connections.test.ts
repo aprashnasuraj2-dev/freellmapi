@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { officialProviderForKey, probeOfficialConnection } from '../../services/official-connections.js';
+import { officialProviderForKey, probeOfficialConnection, parseOpenRouterPriceCatalog, previewOpenRouterCatalog } from '../../services/official-connections.js';
 
 const secret = 'fixture-secret-not-a-real-key';
 const mock = (response: Response, google: boolean = true) => ({
@@ -86,5 +86,44 @@ describe('expanded official API-key metadata probes', () => {
       expect(result.status).toBe(status);
       expect(JSON.stringify(result)).not.toContain(secret);
     }
+  });
+});
+
+
+describe('OpenRouter catalog pricing preview', () => {
+  const model = (id: string, pricing: unknown) => ({ id, pricing, context_length: 32768,
+    supported_parameters: ['tools'], top_provider: { max_completion_tokens: 4096 } });
+  const zero = { prompt: '0', completion: '0.000', request: '0' };
+  it('uses explicit decimals, not names or floating-point rounding, to classify prices', () => {
+    const parsed = parseOpenRouterPriceCatalog({ data: [
+      model('fixture/free:free', { ...zero, completion: '0.00000000000000000000000000000001' }),
+      model('fixture/zero', zero),
+      model('fixture/extra', { ...zero, web_search: '0.01' }),
+      model('fixture/missing', { prompt: '0', completion: '0' }),
+      model('fixture/invalid', { ...zero, image: null }),
+      model('fixture/dup', zero), model('fixture/dup', { ...zero, request: '0.1' }),
+    ] });
+    expect(Object.fromEntries(parsed.models.map(m => [m.id, m.pricing]))).toEqual({
+      'fixture/free:free': 'advertised_nonzero', 'fixture/zero': 'advertised_zero', 'fixture/extra': 'advertised_nonzero',
+      'fixture/missing': 'unknown', 'fixture/invalid': 'unknown', 'fixture/dup': 'unknown',
+    });
+    expect(parsed.models.find(m => m.id === 'fixture/zero')).toMatchObject({ contextWindow: 32768, maxOutputTokens: 4096, advertisedTools: true });
+  });
+  it('bounds catalog size and rejects an invalid envelope', () => {
+    const parsed = parseOpenRouterPriceCatalog({ data: Array.from({ length: 1001 }, (_, i) => model('fixture/m' + i, zero)) });
+    expect(parsed.models).toHaveLength(1000);
+    expect(parsed.truncated).toBe(true);
+    expect(() => parseOpenRouterPriceCatalog({ error: secret })).toThrow('Catalog is not a model list');
+  });
+  it('does not infer account permission or free eligibility from a zero catalog price', async () => {
+    const request = vi.fn(async () => Response.json({ data: [model('fixture/zero', zero)] }));
+    const result = await previewOpenRouterCatalog(secret, undefined, request);
+    expect(result).toMatchObject({ provider: 'openrouter', inferencePermission: 'unverified', freeEligibility: 'unknown',
+      models: [expect.objectContaining({ pricing: 'advertised_zero' })] });
+    const controller = new AbortController();
+    controller.abort();
+    request.mockClear();
+    await expect(previewOpenRouterCatalog(secret, controller.signal, request)).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
   });
 });
