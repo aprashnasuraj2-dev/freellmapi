@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { app, dialog, ipcMain, safeStorage, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 
@@ -12,10 +13,9 @@ interface Model { slug: string; displayName: string }
 interface Runtime {
   getSession(): Promise<Session>;
   signIn(options: { signal: AbortSignal; reconsent: boolean }): Promise<Session>;
-  cancelSignIn(): void;
   listModels(options: { signal: AbortSignal }): Promise<Model[]>;
   disconnect(): Promise<void>;
-  streamResponse(options: { model: string; input: string; signal: AbortSignal }): Promise<{ text: string }>;
+  streamResponse(options: { model: string; input: string; signal: AbortSignal; onDelta: (delta: string) => void }): Promise<{ text: string }>;
 }
 interface DevKit { createChatGPT(config: {
   appName: string; appId: string; redirectPort: number; storageDir: string; sendHostId: boolean;
@@ -35,7 +35,7 @@ export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPor
   let runtimePromise: Promise<Runtime> | undefined;
   let active: AbortController | undefined;
   const available = () => {
-    if (!entry || !path.isAbsolute(entry) || !app.isReady() || !safeStorage.isEncryptionAvailable()) return false;
+    if (!entry || !path.isAbsolute(entry) || !existsSync(entry) || !app.isReady() || !safeStorage.isEncryptionAvailable()) return false;
     return process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text';
   };
   const runtime = () => {
@@ -63,7 +63,7 @@ export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPor
   const sender = (event: IpcMainInvokeEvent): BrowserWindow => {
     const win = getWindow();
     if (!win || win.isDestroyed() || event.sender !== win.webContents
-      || event.senderFrame !== win.webContents.mainFrame
+      || !event.senderFrame || event.senderFrame !== win.webContents.mainFrame
       || new URL(event.senderFrame.url).origin !== 'http://127.0.0.1:' + getPort()) {
       throw new Error('Only the local FreeLLMAPI dashboard may use ChatGPT plan features.');
     }
@@ -77,14 +77,16 @@ export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPor
       try { return await action(win, ...args); }
       catch { throw new Error('ChatGPT plan action failed or was canceled. Check your connection and usage in ChatGPT.'); }
     };
-  async function exclusive<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  async function exclusive<T>(win: BrowserWindow, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (active) throw new Error('Another ChatGPT action is in progress.');
     const controller = new AbortController();
     active = controller;
+    const cancel = () => controller.abort();
+    win.once('closed', cancel);
     const timer = setTimeout(() => controller.abort(), 180_000);
     timer.unref();
     try { return await fn(controller.signal); }
-    finally { clearTimeout(timer); if (active === controller) active = undefined; }
+    finally { clearTimeout(timer); win.off('closed', cancel); if (active === controller) active = undefined; }
   }
   async function consent(win: BrowserWindow, message: string, detail: string) {
     const result = await dialog.showMessageBox(win, {
@@ -98,19 +100,24 @@ export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPor
     if (!available()) return { available: false, status: 'disconnected', sharing: false, account: '' };
     return { available: true, ...state(await (await runtime()).getSession()) };
   }));
-  ipcMain.handle('freeapi:chatgpt-connect', guarded(async win => exclusive(async signal => {
+  ipcMain.handle('freeapi:chatgpt-connect', guarded(async win => exclusive(win, async signal => {
     await consent(win, 'Connect your ChatGPT account?', 'Your account and plan are used only for this local Playground. No external API forwarding or automatic fallback. OpenAI receives prompts you explicitly submit. Credentials stay on this device.');
     signal.throwIfAborted();
     const client = await runtime();
-    return { available: true, ...state(await client.signIn({ signal, reconsent: true })) };
+    signal.throwIfAborted();
+    const result = await client.signIn({ signal, reconsent: true });
+    signal.throwIfAborted();
+    return { available: true, ...state(result) };
   })));
-  ipcMain.handle('freeapi:chatgpt-models', guarded(async () => exclusive(async signal => {
+  ipcMain.handle('freeapi:chatgpt-models', guarded(async win => exclusive(win, async signal => {
     const client = await runtime();
     const session = await client.getSession();
     if (session.status !== 'connected' || !session.sharing) throw new Error('Plan permission required.');
-    return (await client.listModels({ signal })).slice(0, 1000).map(model => ({ slug: model.slug, displayName: model.displayName }));
+    const models = await client.listModels({ signal });
+    signal.throwIfAborted();
+    return models.slice(0, 1000).map(model => ({ slug: model.slug, displayName: model.displayName }));
   })));
-  ipcMain.handle('freeapi:chatgpt-run', guarded(async (win, model, input) => exclusive(async signal => {
+  ipcMain.handle('freeapi:chatgpt-run', guarded(async (win, model, input) => exclusive(win, async signal => {
     if (typeof model !== 'string' || !model || model.length > 256 || typeof input !== 'string' || !input.trim() || input.length > maxInput) throw new Error('Invalid request.');
     const client = await runtime();
     const session = await client.getSession();
@@ -121,18 +128,21 @@ export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPor
     signal.throwIfAborted();
     const current = await client.getSession();
     if (current.status !== 'connected' || !current.sharing || current.profileId !== session.profileId) throw new Error('Account changed.');
+    signal.throwIfAborted();
     let received = 0;
-    const result = await client.streamResponse({ model, input, signal, ...{
-      onDelta: (delta: string) => { received += delta.length; if (received > maxOutput) active?.abort(); },
-    } });
+    const result = await client.streamResponse({ model, input, signal,
+      onDelta: delta => { received += delta.length; if (received > maxOutput) active?.abort(); },
+    });
     signal.throwIfAborted();
     if (result.text.length > maxOutput) throw new Error('Response exceeds local display limit.');
     return { text: result.text };
   })));
   ipcMain.handle('freeapi:chatgpt-cancel', guarded(async () => { active?.abort(); }));
-  ipcMain.handle('freeapi:chatgpt-disconnect', guarded(async win => exclusive(async () => {
+  ipcMain.handle('freeapi:chatgpt-disconnect', guarded(async win => exclusive(win, async signal => {
     await consent(win, 'Disconnect ChatGPT?', 'The local runtime removes the selected profile credentials. You can also revoke application access from ChatGPT settings.');
-    await (await runtime()).disconnect();
+    const client = await runtime();
+    signal.throwIfAborted();
+    await client.disconnect();
   })));
   app.on('before-quit', () => { active?.abort(); });
 }
