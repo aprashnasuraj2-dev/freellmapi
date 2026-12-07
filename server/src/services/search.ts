@@ -1,3 +1,4 @@
+import { localSearchConfigured, runLocalSearch } from './local-search.js';
 import { getDb, getSetting, setSetting } from '../db/index.js';
 import { parseRetryAfterMs, parseStatedRetryMs } from '../providers/base.js';
 import { RetryHintTracker } from '../lib/retry-hint.js';
@@ -590,6 +591,7 @@ function coolDown(row: SearchEngineRow, keyId: number, e: SearchError): void {
 /** True when at least one enabled engine has a usable key, i.e. a search can
  *  be attempted. The agents' web_search integration keys off this. */
 export function searchAvailable(): boolean {
+  if (localSearchConfigured()) return true;
   const db = getDb();
   for (const row of orderedEngines()) {
     if (row.enabled !== 1) continue;
@@ -716,6 +718,16 @@ function searchChain(engine: string | undefined, engineRowId?: number): SearchEn
 }
 
 export async function runSearch(query: string, opts: SearchOptions = {}): Promise<SearchResponse> {
+  // Prefer the operator's own search index for ordinary web_search calls.
+  // Explicit engine selections still use the existing provider pool unchanged.
+  if (localSearchConfigured() && opts.engineRowId === undefined && (!opts.engine || opts.engine === 'auto' || opts.engine === 'searxng')) {
+    try { return await runLocalSearch(query, opts); }
+    catch (err) {
+      if (opts.signal?.aborted || opts.engine === 'searxng' || process.env.FREELLMAPI_LOCAL_SEARCH_FALLBACK !== '1') {
+        throw new SearchError(err instanceof Error ? err.message : 'Local search failed.', 502, 'local_search_failed');
+      }
+    }
+  }
   const chain = searchChain(opts.engine, opts.engineRowId);
   const maxResults = Math.min(Math.max(1, Math.floor(opts.maxResults ?? DEFAULT_RESULTS)), MAX_RESULTS);
   const clientAgent = opts.clientAgent !== undefined ? opts.clientAgent : getClientContext().agent;
