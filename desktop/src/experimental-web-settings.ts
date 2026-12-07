@@ -60,7 +60,8 @@ export function installExperimentalWebSettings(getWindow: () => BrowserWindow | 
         detail: raw === null ? 'Ordinary configured search providers remain available.' : 'Search queries will be sent to your self-hosted JSON search service on port ' + raw + '. It must be installed and running separately.',
         buttons:['Cancel','Apply'], defaultId:0, cancelId:0, noLink:true });
       if (confirm.response !== 1 || win.isDestroyed()) return false;
-      saveConfig({ ...loadConfig(), searxngPort: raw === null ? undefined : raw });
+      const port = raw === null ? undefined : Number(raw);
+      saveConfig({ ...loadConfig(), searxngPort: port });
       if (raw === null) delete process.env.FREELLMAPI_SEARXNG_URL;
       else process.env.FREELLMAPI_SEARXNG_URL = 'http://127.0.0.1:' + raw + '/search';
       return true;
