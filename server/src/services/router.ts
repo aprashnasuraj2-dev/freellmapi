@@ -1735,7 +1735,7 @@ function localPolicyAllows(db: Db, entry: ChainRow): boolean {
 /** Read-only cost/capability preview. Never calls routeRequest, selects a
  * credential, allocates a lease, or contacts a provider. Candidate eligibility
  * is not a prediction of live health, cooldown, quota or runtime readiness. */
-export function previewRestrictedCandidates(model: string, mode: 'local-only' | 'free-only', minContext: number, tools: boolean) {
+export function previewRestrictedCandidates(model: string, mode: 'configured' | 'local-only' | 'free-only', minContext: number, tools: boolean) {
   const db = getDb();
   const auto = model === 'auto' || model.toLowerCase().startsWith('auto:');
   const candidates = auto ? resolveRoutingChain(model).chain : db.prepare(`
@@ -1749,7 +1749,10 @@ export function previewRestrictedCandidates(model: string, mode: 'local-only' | 
     if (minContext > 0 && (entry.context_window == null || entry.context_window < minContext)) reasons.push('context-unverified-or-insufficient');
     if (tools && !entry.supports_tools) reasons.push('tools-unavailable');
     const local = entry.platform === 'custom' && !!db.prepare('SELECT 1 FROM local_ollama_models WHERE model_db_id = ?').get(entry.model_db_id);
-    if (!local && (mode === 'local-only' || !freeCloudModelCandidate(entry.platform, entry.model_id))) reasons.push('cost-policy-denied');
+    if (mode === 'configured') {
+      const keys = db.prepare("SELECT * FROM api_keys WHERE platform = ? AND enabled = 1 AND activation_required = 0 AND status IN ('healthy', 'unknown')").all(entry.platform) as KeyRow[];
+      if (!keys.some(key => (entry.key_id == null || key.id === entry.key_id || (entry.platform === 'custom' && customEndpointKeyIds(db, entry.key_id).has(key.id))) && scopeAllows(parseModelScope(key.model_scope_json), entry.model_id))) reasons.push('configured-credential-unavailable');
+    } else if (!local && (mode === 'local-only' || !freeCloudModelCandidate(entry.platform, entry.model_id))) reasons.push('cost-policy-denied');
     else if (local) {
       let endpoint: string | undefined;
       try { endpoint = 'http://127.0.0.1:' + localOllamaPort() + '/v1'; } catch { /* fail closed */ }
