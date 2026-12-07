@@ -3,7 +3,7 @@ import { API_BASE, apiFetch } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 
 type Protocol = 'chat' | 'messages' | 'responses'
-type Policy = 'local-only' | 'free-only'
+type Policy = 'configured' | 'local-only' | 'free-only'
 type Preview = { model: string; mode: Policy; rows: { modelId: string; platform: string; priority: number; result: string; reasons: string[] }[]; truncated: boolean; guarantees: string }
 type Result = { label: string; requested: string; routed: string | null; status: number; ms: number; matched: boolean | null; text: string; raw: string }
 export function labRequest(protocol: Protocol, model: string, prompt: string, maxTokens: number, temperature: number) {
@@ -39,7 +39,7 @@ async function boundedText(response: Response) {
 
 export function ExperimentLab({ apiKey }: { apiKey?: string }) {
   const [protocol, setProtocol] = useState<Protocol>('chat')
-  const [policy, setPolicy] = useState<Policy>('local-only')
+  const [policy, setPolicy] = useState<Policy>('configured')
   const [modelA, setModelA] = useState('auto')
   const [modelB, setModelB] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -71,7 +71,7 @@ export function ExperimentLab({ apiKey }: { apiKey?: string }) {
       }
       setPreviews(verified)
       if (!inference) return
-      if (verified.some(p => !p.rows.some(r => r.result === 'candidate'))) throw Error('No eligible candidate for one or more cases. No inference sent.')
+      if (policy !== 'configured' && verified.some(p => !p.rows.some(r => r.result === 'candidate'))) throw Error('No eligible candidate for one or more cases. No inference sent.')
       for (const test of cases) {
         ctrl.signal.throwIfAborted()
         const request = labRequest(protocol, test.model, test.prompt, maxTokens, temperature)
@@ -79,9 +79,9 @@ export function ExperimentLab({ apiKey }: { apiKey?: string }) {
         const response = await fetch(API_BASE + request.path, { method: 'POST', redirect: 'error',
           signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(180000)]), headers: {
             Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json',
-            'X-FreeLLM-Routing-Policy': policy, 'X-FreeLLM-Cache': 'off',
+            ...(policy === 'configured' ? {} : { 'X-FreeLLM-Routing-Policy': policy }), 'X-FreeLLM-Cache': 'off',
           }, body: JSON.stringify(request.body) })
-        if (response.headers.get('X-FreeLLM-Routing-Policy') !== policy) {
+        if (policy !== 'configured' && response.headers.get('X-FreeLLM-Routing-Policy') !== policy) {
           await response.body?.cancel().catch(() => {})
           throw Error('Gateway did not confirm the restrictive policy. No further requests sent.')
         }
@@ -101,11 +101,11 @@ export function ExperimentLab({ apiKey }: { apiKey?: string }) {
   return <details className="border-b px-4 py-2 text-sm">
     <summary className="cursor-pointer font-medium">Experiment Lab · Arena / Console / Prompt Lab / Evaluation / Routing</summary>
     <div className="mt-3 max-h-[60vh] overflow-auto space-y-3">
-      <p className="text-xs text-muted-foreground">Run one or two sequential text cases. Routing preflight consumes no inference; live runs require a restrictive policy and may consume authorized free quota. Scores are literal substring matches, not subjective quality. A fallback result is not evidence about the requested model.</p>
+      <p className="text-xs text-muted-foreground">Run one or two sequential text cases. Routing preflight consumes no inference; configured-pool runs use the ordinary provider chain. Catalog labels do not guarantee zero billing; use free endpoints and keys. Scores are literal substring matches, not subjective quality. A fallback result is not evidence about the requested model.</p>
       <fieldset disabled={busy} className="space-y-2">
         <div className="grid grid-cols-2 gap-2">
           <label>Protocol<select className={inputClass} value={protocol} onChange={e => setProtocol(e.target.value as Protocol)}><option value="chat">OpenAI Chat</option><option value="messages">Anthropic Messages</option><option value="responses">OpenAI Responses</option></select></label>
-          <label>Policy<select className={inputClass} value={policy} onChange={e => setPolicy(e.target.value as Policy)}><option value="local-only">Managed local only</option><option value="free-only">Strict free-only</option></select></label>
+          <label>Policy<select className={inputClass} value={policy} onChange={e => setPolicy(e.target.value as Policy)}><option value="configured">Configured provider pool</option><option value="local-only">Managed local only (optional)</option><option value="free-only">Strict free-only (optional)</option></select></label>
           <label>Model A<input className={inputClass} value={modelA} maxLength={300} onChange={e => setModelA(e.target.value)} /></label>
           <label>Model B (optional)<input className={inputClass} value={modelB} maxLength={300} onChange={e => setModelB(e.target.value)} /></label>
           <label>Max output tokens<input type="number" min={1} max={4096} className={inputClass} value={maxTokens} onChange={e => setMaxTokens(Number(e.target.value))} /></label>
