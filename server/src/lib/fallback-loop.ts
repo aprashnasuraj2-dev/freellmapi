@@ -1,3 +1,4 @@
+import { withCostRoute } from './cost-admission.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { currentGatewayDeadline, gatewayTotalExpired } from './gateway-deadline.js';
 import { nextMonthResetAt } from '../services/key-budget.js';
@@ -2046,7 +2047,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       // otherwise the global proxy / direct path applies as before. The URL
       // arrives already decrypted on the route (services/router.ts), so an
       // attempt costs nothing extra — no query, no decrypt.
-      const dispatch = () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge })));
+      const dispatch = () => withCostRoute(route, () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge }))));
       if (isOpenRouterFreeModel(route.platform, route.modelId)) {
         freeAttempt = { route, recorded: false };
         outcome = await freeAttemptAccounting.run(freeAttempt, dispatch);
