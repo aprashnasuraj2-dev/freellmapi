@@ -1,3 +1,4 @@
+import { currentGatewayDeadline, withGatewayDeadlineSignal, throwIfGatewayTotalExpired } from '../lib/gateway-deadline.js';
 import type {
   ChatMessage,
   ChatCompletionResponse,
@@ -407,6 +408,11 @@ export abstract class BaseProvider {
   ): Promise<Response> {
     const signals: AbortSignal[] = [];
     if (fetchOpts?.signal) signals.push(fetchOpts.signal);
+    if (currentGatewayDeadline()?.totalMs) {
+      const totalSignal = withGatewayDeadlineSignal(init.signal);
+      if (totalSignal) signals.push(totalSignal);
+      throwIfGatewayTotalExpired();
+    }
 
     // timeoutMs <= 0 means "no timeout" (PROVIDER_TIMEOUT_<PLATFORM>=0).
     // setTimeout(abort, 0) would abort every request on the next macrotask.
@@ -524,9 +530,11 @@ export abstract class BaseProvider {
     const watch = currentUpstreamWatch();
     watch?.opened(chatTimeoutMs);
     return async () => {
+      throwIfGatewayTotalExpired();
       const result = awaitingFirstByte
         ? await this.readWithStallTimeout(() => reader.read(), firstByteMs, this.firstByteTimeoutMessage(firstByteMs))
         : await this.readWithStallTimeout(() => reader.read(), stallTimeoutMs);
+      throwIfGatewayTotalExpired();
       awaitingFirstByte = false;
       if (!result.done && result.value && result.value.byteLength > 0) watch?.activity();
       return result;

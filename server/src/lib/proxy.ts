@@ -1,3 +1,4 @@
+import { withGatewayDeadlineSignal, throwIfGatewayTotalExpired } from './gateway-deadline.js';
 import { isLocalOnly } from './local-only-policy.js';
 import http from 'http';
 import https from 'https';
@@ -872,7 +873,9 @@ export async function proxyFetch(
       init = { ...init, redirect: 'manual' };
     }
 
-    const response = await dispatchFetch(url, init, platform, requestType, timeoutMs);
+    throwIfGatewayTotalExpired();
+    const signal = withGatewayDeadlineSignal(init?.signal);
+    const response = await dispatchFetch(url, signal ? { ...init, signal } : init, platform, requestType, timeoutMs);
 
     if (platform === 'custom' && REDIRECT_STATUSES.has(response.status)) {
       const location = response.headers.get('location') ?? 'an unspecified location';

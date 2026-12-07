@@ -1,3 +1,4 @@
+import { markGatewayIngress, gatewayDeadlineMiddleware } from './lib/gateway-deadline.js';
 import express from 'express';
 import compression from 'compression';
 import cors from 'cors';
@@ -248,6 +249,7 @@ export function createApp(config?: Config) {
     next();
   });
 
+  app.use(markGatewayIngress);
   app.use(
     ['/v1', '/v1beta', '/mcp', '/api/chat', '/api/generate', '/api/embed', '/api/embeddings'],
     express.json({ limit: cfg.requestBodyLimitBytes }),
@@ -256,6 +258,7 @@ export function createApp(config?: Config) {
 
   // Caller identity (IP + User-Agent) for request analytics, carried in
   // AsyncLocalStorage so logRequest() can read it from any depth.
+  app.use(gatewayDeadlineMiddleware);
   app.use(clientContextMiddleware);
   app.use(localOnlyMiddleware);
 

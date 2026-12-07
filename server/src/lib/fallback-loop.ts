@@ -1,3 +1,4 @@
+import { currentGatewayDeadline, gatewayTotalExpired } from './gateway-deadline.js';
 import { nextMonthResetAt } from '../services/key-budget.js';
 import { benchCloudflareAccount } from '../services/cloudflare-daily-quota.js';
 // One shared provider retry/fallback loop for every OpenAI-, Responses- and
@@ -1757,7 +1758,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
   // Only surfaces that supply an upstream abort hook can enforce this mode.
   const strictDeadline = process.env.STRICT_FALLBACK_DEADLINE?.trim() === '1'
     && baseBudgetMs > 0 && !!hooks.abortInFlight;
-  const monotonicStart = performance.now();
+  const monotonicStart = currentGatewayDeadline()?.startedAt ?? performance.now();
   // #1960 silent-window cap: streaming surfaces that can abort an attempt.
   const attemptSilentMs = hooks.streaming && hooks.abortInFlight
     ? Math.max(0, hooks.attemptSilentMs ?? getAttemptSilentMs())
@@ -1776,6 +1777,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     return ord;
   };
   let lastError: any = null;
+  const totalExhaustion = (): ExhaustionBody => ({ kind: 'upstream', status: 504, type: 'provider_error', code: 'gateway_total_deadline_exceeded', message: 'Gateway total request deadline exceeded.' });
   const deadlineExhaustion = (budgetMs: number): ExhaustionBody => strictDeadline
     ? { kind: 'upstream', status: 504, type: 'provider_error', code: 'gateway_deadline_exceeded',
         message: `Gateway first-response deadline (${budgetMs}ms) exceeded before completion or stream commit.` }
@@ -1831,6 +1833,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       return;
     }
 
+    if (gatewayTotalExpired()) { onExhausted(totalExhaustion(), { attempts, timedOut: true }); return; }
     if (strictDeadline && elapsedBudgetMs() >= baseBudgetMs) {
       onExhausted(deadlineExhaustion(baseBudgetMs), { attempts, timedOut: true });
       return;
@@ -1840,6 +1843,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     try {
       route = hooks.route(attempt);
     } catch (routeErr) {
+      if (gatewayTotalExpired()) { onExhausted(totalExhaustion(), { attempts, timedOut: true }); return; }
       // With no candidate to supply an endpoint-specific allowance, retain
       // the original timeout diagnosis when the base budget is already spent.
       if ((strictDeadline || attempt > 1) && baseBudgetMs > 0 && elapsedBudgetMs() >= baseBudgetMs) {
@@ -1900,6 +1904,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     // still have time even after the base budget has expired. Recompute from
     // the base for every candidate so its allowance cannot leak to a faster
     // endpoint later in the ladder. The clock still starts at loop entry.
+    if (gatewayTotalExpired()) { onExhausted(totalExhaustion(), { attempts, timedOut: true }); return; }
     const budgetMs = !strictDeadline && attempt > 1
       ? getEndpointTimeBudgetMs(baseBudgetMs, route.platform, route.endpointScope)
       : baseBudgetMs;
@@ -2044,6 +2049,12 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
         traceAttempt('client_abort');
         return;
       }
+      // A gateway deadline is request-scoped, not a provider health signal.
+      if (gatewayTotalExpired()) {
+        onExhausted(totalExhaustion(), { attempts, timedOut: true });
+        traceAttempt('timeout', err);
+        return;
+      }
       // Time-budget hedge abort: the wall-clock retry budget expired while this
       // attempt was still in flight, and the surface aborted the composed fetch
       // signal (see newHedgeAbortError). The budget is spent either way, so we
@@ -2180,6 +2191,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     }
   }
 
+  if (gatewayTotalExpired()) { onExhausted(totalExhaustion(), { attempts, timedOut: true }); return; }
   if (strictDeadline && elapsedBudgetMs() >= baseBudgetMs) {
     onExhausted(deadlineExhaustion(baseBudgetMs), { attempts, timedOut: true });
     return;
