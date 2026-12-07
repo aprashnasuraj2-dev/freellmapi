@@ -41,6 +41,8 @@ const PURE_MODULES = [
   'header-value.ts',
   // Socket peer and the nearest proxy's hop decide locality; nothing is injected (#1884).
   'loopback.ts',
+  // Independent process-local admission state; no provider or database imports.
+  'local-ollama-slot.ts',
   // Vendor-documented capability table (#2260); catalog sync and model-state import it.
   'model-capabilities.ts',
   'provider-identity.ts',
