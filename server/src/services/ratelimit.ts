@@ -4,6 +4,7 @@ import { getDb, getSetting, setSetting } from '../db/index.js';
 import { isLoopbackOrPrivateUrl } from '../lib/url-guard.js';
 import { parseModelScope, scopeAllows } from '../lib/model-scope.js';
 import { providerTimeoutMs } from '../lib/provider-timeout.js';
+import { quotaAccountKeyIds } from '../lib/quota-account-groups.js';
 
 interface Window {
   timestamps: number[];
@@ -382,15 +383,13 @@ export function canMakeRequest(
   const now = Date.now();
   // In-flight requests count against both windows: a lease means the request is
   // happening now, so it belongs to this minute and to today.
-  const inFlight = provisionalRequests(platform, modelId, keyId, now);
+  const accountKeys = quotaAccountKeyIds(platform, keyId);
+  if (!accountKeys) return false;
+  const inFlight = accountKeys.reduce((sum, id) => sum + provisionalRequests(platform, modelId, id, now), 0);
+  const used = (window: number) => accountKeys.reduce((sum, id) => sum + requestCount(platform, modelId, id, window, now), 0);
 
-  if (limits.rpm !== null) {
-    if (requestCount(platform, modelId, keyId, MINUTE, now) + inFlight >= limits.rpm) return false;
-  }
-
-  if (limits.rpd !== null) {
-    if (requestCount(platform, modelId, keyId, dailyWindowMs(platform, now), now) + inFlight >= limits.rpd) return false;
-  }
+  if (limits.rpm !== null && used(MINUTE) + inFlight >= limits.rpm) return false;
+  if (limits.rpd !== null && used(dailyWindowMs(platform, now)) + inFlight >= limits.rpd) return false;
 
   return true;
 }
@@ -404,17 +403,13 @@ export function canUseTokens(
 ): boolean {
   const now = Date.now();
   // Tokens already promised to in-flight attempts on this model+key.
-  const inFlight = provisionalTokens(platform, modelId, keyId, now);
+  const accountKeys = quotaAccountKeyIds(platform, keyId);
+  if (!accountKeys) return false;
+  const inFlight = accountKeys.reduce((sum, id) => sum + provisionalTokens(platform, modelId, id, now), 0);
+  const used = (window: number) => accountKeys.reduce((sum, id) => sum + tokenCount(platform, modelId, id, window, now), 0);
 
-  if (limits.tpm !== null) {
-    const used = tokenCount(platform, modelId, keyId, MINUTE, now);
-    if (used + inFlight + estimatedTokens > limits.tpm) return false;
-  }
-
-  if (limits.tpd !== null) {
-    const used = tokenCount(platform, modelId, keyId, dailyWindowMs(platform, now), now);
-    if (used + inFlight + estimatedTokens > limits.tpd) return false;
-  }
+  if (limits.tpm !== null && used(MINUTE) + inFlight + estimatedTokens > limits.tpm) return false;
+  if (limits.tpd !== null && used(dailyWindowMs(platform, now)) + inFlight + estimatedTokens > limits.tpd) return false;
 
   return true;
 }
@@ -732,7 +727,9 @@ export function providerDailyRequestCount(platform: string, keyId: number, now =
 export function canUseProvider(platform: string, keyId: number, now = Date.now()): boolean {
   const cap = getProviderDailyRequestCap(platform);
   if (cap === null) return true;
-  const used = providerDailyRequestCount(platform, keyId, now) + provisionalProviderRequests(platform, keyId, now);
+  const accountKeys = quotaAccountKeyIds(platform, keyId);
+  if (!accountKeys) return false;
+  const used = accountKeys.reduce((sum, id) => sum + providerDailyRequestCount(platform, id, now) + provisionalProviderRequests(platform, id, now), 0);
   return used < cap;
 }
 
@@ -756,7 +753,9 @@ export function providerMinuteRequestCount(platform: string, keyId: number, now 
 export function canUseProviderMinute(platform: string, keyId: number, now = Date.now()): boolean {
   const cap = getProviderMinuteRequestCap(platform);
   if (cap === null) return true;
-  const used = providerMinuteRequestCount(platform, keyId, now) + provisionalProviderRequests(platform, keyId, now);
+  const accountKeys = quotaAccountKeyIds(platform, keyId);
+  if (!accountKeys) return false;
+  const used = accountKeys.reduce((sum, id) => sum + providerMinuteRequestCount(platform, id, now) + provisionalProviderRequests(platform, id, now), 0);
   return used < cap;
 }
 
@@ -856,8 +855,9 @@ export function canUseProviderTokens(
 ): boolean {
   const cap = getProviderDailyTokenCap(platform);
   if (cap === null) return true;
-  const used = providerDailyTokenCount(platform, keyId, now)
-    + provisionalProviderTokens(platform, keyId, now);
+  const accountKeys = quotaAccountKeyIds(platform, keyId);
+  if (!accountKeys) return false;
+  const used = accountKeys.reduce((sum, id) => sum + providerDailyTokenCount(platform, id, now) + provisionalProviderTokens(platform, id, now), 0);
   return used + providerBilledTokens(platform, modelId, estimatedTokens) <= cap;
 }
 
