@@ -47,6 +47,8 @@ const PURE_MODULES = [
   'model-capabilities.ts',
   'provider-identity.ts',
   'provider-size-parser.ts',
+  // Explicit quota identity parsing and process-local config cache: no DB or provider dependencies.
+  'quota-account-groups.ts',
   'retry-hint.ts',
   // Search platform list; the provider list, keys route and search service import it.
   'search-platforms.ts',
