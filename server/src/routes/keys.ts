@@ -885,6 +885,17 @@ keysRouter.post('/', (req: Request, res: Response) => {
 
   const db = getDb();
 
+  // The legacy add form must not create an enabled duplicate of a key
+  // that the operator deliberately staged in the official connection center.
+  const staged = db.prepare('SELECT id, encrypted_key, iv, auth_tag FROM api_keys WHERE platform = ? AND activation_required = 1')
+    .all(platform) as { id: number; encrypted_key: string; iv: string; auth_tag: string }[];
+  if (staged.some(row => {
+    try { return decrypt(row.encrypted_key, row.iv, row.auth_tag) === keyToStore; } catch { return false; }
+  })) {
+    res.status(409).json({ error: { message: 'Credential already staged. Activate that credential individually in Keys.' } });
+    return;
+  }
+
   if (isKeyless) {
     const rows = db.prepare('SELECT id, encrypted_key, iv, auth_tag FROM api_keys WHERE platform = ? ORDER BY id')
       .all(platform) as { id: number; encrypted_key: string; iv: string; auth_tag: string }[];
@@ -1996,11 +2007,14 @@ keysRouter.patch('/platform/:platform', (req: Request, res: Response) => {
 
   const db = getDb();
   const groupLabel = group === undefined ? undefined : normalizeGroupLabel(group);
+  // Bulk enable is not individual approval of a staged credential. The
+  // database constraint also protects unrelated direct updates.
+  const activationFilter = enabled ? ' AND activation_required = 0' : '';
   const result = groupLabel === undefined
-    ? db.prepare('UPDATE api_keys SET enabled = ? WHERE platform = ?').run(enabled ? 1 : 0, platform)
+    ? db.prepare('UPDATE api_keys SET enabled = ? WHERE platform = ?' + activationFilter).run(enabled ? 1 : 0, platform)
     : groupLabel === null
-      ? db.prepare("UPDATE api_keys SET enabled = ? WHERE platform = 'custom' AND group_label IS NULL").run(enabled ? 1 : 0)
-      : db.prepare("UPDATE api_keys SET enabled = ? WHERE platform = 'custom' AND group_label = ?").run(enabled ? 1 : 0, groupLabel);
+      ? db.prepare("UPDATE api_keys SET enabled = ? WHERE platform = 'custom' AND group_label IS NULL" + activationFilter).run(enabled ? 1 : 0)
+      : db.prepare("UPDATE api_keys SET enabled = ? WHERE platform = 'custom' AND group_label = ?" + activationFilter).run(enabled ? 1 : 0, groupLabel);
 
   res.json({ success: true, enabled, updatedKeys: result.changes });
 });
@@ -2058,6 +2072,7 @@ keysRouter.patch('/:id', (req: Request, res: Response) => {
   if (enabled !== undefined) {
     updates.push('enabled = ?');
     values.push(enabled ? 1 : 0);
+    if (enabled) updates.push('activation_required = 0');
   }
   if (changedKey !== undefined) {
     const { encrypted, iv, authTag } = encrypt(changedKey);
@@ -2066,7 +2081,7 @@ keysRouter.patch('/:id', (req: Request, res: Response) => {
     // #1459: pasting in a new key means "use this key". A row the health
     // checker auto-disabled would otherwise stay off with a fresh credential
     // and never serve a request. An explicit `enabled` in the same call wins.
-    if (enabled === undefined) updates.push('enabled = 1');
+    if (enabled === undefined) updates.push('enabled = CASE WHEN activation_required = 1 THEN 0 ELSE 1 END');
   }
   if (label !== undefined) {
     updates.push('label = ?');
