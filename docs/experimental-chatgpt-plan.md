@@ -2,6 +2,10 @@
 
 The OpenAI API-key connector and ChatGPT subscription authorization are different. The former can be used by the authorized gateway; the latter is limited to the connected application's local Playground. The official [SIWC terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) expressly prohibit general-purpose API access for other tools (section 3.1). Never add SIWC access or refresh tokens to the key store, custom endpoints, external API routes, Claude configuration, backups, or model fallback profiles.
 
+## freellm-suraj Windows setup
+
+In the installed experimental app, open Playground, expand ChatGPT plan, and choose Show Windows setup script. Review and run the script yourself in PowerShell with Git and Node.js 22+ installed. It checks out the pinned official source into `%APPDATA%\\freellm-suraj\\siwc-devkit`, builds it without signing in, and refuses to overwrite an existing checkout. Restart the app to pick up the runtime. Credentials are still stored separately by the official SDK in protected local storage. The stable desktop does not automatically discover this checkout.
+
 ## Developer opt-in
 
 The official [DevKit](https://github.com/openai/sign-in-with-chatgpt-devkit) is a separate dependency with its own **noncommercial license**. It is not bundled or relicensed by this branch. Do not enable it for commercial use without the necessary rights. This integration targets the public SDK interface at revision `0a36fefeb913055c8c7a1a29b63d82b96b2e841a` (reviewed 2026-12-07); it requires Node 22+ to build the DevKit. Review its license and setup guide before installing. In a separate user-controlled checkout:
