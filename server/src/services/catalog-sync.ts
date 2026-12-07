@@ -1166,12 +1166,12 @@ function applyCatalogInner(db: Db, catalog: Catalog): NonNullable<SyncResult['co
  */
 // One catalog writer at a time. A force refresh must still run after an
 // ordinary conditional request, particularly following a license change.
-let pendingCatalogSync: { force: boolean; promise: Promise<SyncResult> } | undefined;
+let pendingCatalogSync: Promise<SyncResult> | undefined;
 export function syncCatalog(force = false): Promise<SyncResult> {
   const pending = pendingCatalogSync;
-  if (pending) return force ? pending.promise.then(() => syncCatalog(true)) : pending.promise;
-  const promise = syncCatalogOnce(force).finally(() => { if (pendingCatalogSync?.promise === promise) pendingCatalogSync = undefined; });
-  pendingCatalogSync = { force, promise };
+  if (pending) return force ? pending.then(() => syncCatalog(true)) : pending;
+  const promise = syncCatalogOnce(force).finally(() => { if (pendingCatalogSync === promise) pendingCatalogSync = undefined; });
+  pendingCatalogSync = promise;
   return promise;
 }
 
@@ -1187,6 +1187,12 @@ async function syncCatalogOnce(force: boolean): Promise<SyncResult> {
     if (applied && !force) url.searchParams.set('since', applied);
 
     const res = await catalogFetch(url, { headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    // Never apply a response fetched with a credential that was replaced
+    // while I/O was pending. The forced refresh queued by the change wins.
+    if (getDb() !== db || getSetting(SETTING_LICENSE_KEY) !== key) {
+      await res.body?.cancel().catch(() => {});
+      return { ok: false, action: 'error', detail: 'Catalog authorization changed during sync; refresh again.' };
+    }
 
     if (res.status === 304) {
       setSetting(SETTING_LAST_SYNC_MS, String(Date.now()));
@@ -1209,6 +1215,7 @@ async function syncCatalogOnce(force: boolean): Promise<SyncResult> {
       // that something is.
       throw new Error(`catalog payload has unexpected shape: ${shapeProblems.join('; ')}`);
     }
+    if (getDb() !== db || getSetting(SETTING_LICENSE_KEY) !== key) return { ok: false, action: 'error', detail: 'Catalog authorization changed during sync; refresh again.' };
     const catalog = parsed as Catalog;
     const experimental = process.env.FREELLMAPI_EXPERIMENTAL_CHANNEL === 'freellm-suraj';
     // #1870: a new install enables the no-key providers this catalog lists.
