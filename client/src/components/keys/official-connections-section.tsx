@@ -4,11 +4,11 @@ import { apiFetch } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 
 interface Provider {
-  id: 'gemini' | 'deepseek'
+  id: 'gemini' | 'deepseek' | 'openai' | 'groq' | 'nvidia' | 'openrouter'
   name: string
   setupUrl: string
   docsUrl: string
-  accountProbe: 'models' | 'balance'
+  accountProbe: 'models' | 'balance' | 'key-info'
 }
 interface Account {
   keyId: number
@@ -20,10 +20,13 @@ interface Inventory { providers: Provider[]; accounts: Account[] }
 interface Probe {
   status: string
   checkedAt: string
+  visibleModelCount?: number
+  keyLimitUsd?: number | null
+  keyRemainingUsd?: number | null
   balances?: { currency: string; total: string; granted: string; toppedUp: string }[]
 }
 
-export function OfficialConnectionsSection({ onAddGemini }: { onAddGemini: () => void }) {
+export function OfficialConnectionsSection({ onAddProvider }: { onAddProvider: (provider: 'google' | 'custom' | 'groq' | 'nvidia' | 'openrouter') => void }) {
   const [results, setResults] = useState<Record<number, Probe>>({})
   const query = useQuery<Inventory>({
     queryKey: ['keys', 'official-connections'],
@@ -47,8 +50,9 @@ export function OfficialConnectionsSection({ onAddGemini }: { onAddGemini: () =>
             <div className="flex flex-wrap gap-3 text-xs">
               <a className="underline" href={provider.setupUrl} target="_blank" rel="noreferrer">Open official API-key setup</a>
               <a className="underline" href={provider.docsUrl} target="_blank" rel="noreferrer">Documentation</a>
-              {provider.id === 'gemini' && <button type="button" className="underline" onClick={onAddGemini}>Add Gemini API key</button>}
+              <button type="button" className="underline" onClick={() => onAddProvider(provider.id === 'gemini' ? 'google' : provider.id === 'deepseek' || provider.id === 'openai' ? 'custom' : provider.id)}>Add API key</button>
             </div>
+            {provider.id === 'openai' && <p className="text-xs text-muted-foreground">Use the custom endpoint https://api.openai.com/v1 with an OpenAI API key. This is not ChatGPT plan authorization. Charges may apply.</p>}
             {provider.id === 'deepseek' && <p className="text-xs text-muted-foreground">Use Add key → Custom endpoint, with https://api.deepseek.com and your own API key. Charges may apply.</p>}
             {(query.data.accounts ?? []).filter(account => account.provider === provider.id).map(account => (
               <div className="border-t pt-2 space-y-1" key={account.keyId}>
@@ -61,6 +65,8 @@ export function OfficialConnectionsSection({ onAddGemini }: { onAddGemini: () =>
                 </div>
                 {results[account.keyId] && <div className="text-xs text-muted-foreground">
                   <p>{results[account.keyId].status.replaceAll('_', ' ')} · {new Date(results[account.keyId].checkedAt).toLocaleTimeString()}</p>
+                  {results[account.keyId].visibleModelCount !== undefined && <p>{results[account.keyId].visibleModelCount} catalog entries; inference unverified.</p>}
+                  {results[account.keyId].keyRemainingUsd !== undefined && <p>Key budget remaining: {results[account.keyId].keyRemainingUsd === null ? 'Not specified' : 'USD ' + results[account.keyId].keyRemainingUsd}; not free allowance.</p>}
                   {results[account.keyId].balances?.map((balance, index) =>
                     <p key={index}>{balance.currency} {balance.total} (granted {balance.granted}, topped up {balance.toppedUp})</p>)}
                 </div>}

@@ -54,3 +54,37 @@ describe('official connection capability and account checks', () => {
     expect(deps.fetchBalance).not.toHaveBeenCalled();
   });
 });
+
+
+describe('expanded official API-key metadata probes', () => {
+  it('recognizes built-in providers and exact OpenAI origin only', () => {
+    for (const provider of ['groq', 'nvidia', 'openrouter'] as const) {
+      expect(officialProviderForKey(provider, null)).toBe(provider);
+      expect(officialProviderForKey(provider, 'https://relay.invalid/v1')).toBeUndefined();
+    }
+    expect(officialProviderForKey('custom', 'https://api.openai.com/v1')).toBe('openai');
+    for (const base of ['https://api.openai.com.evil.invalid/v1', 'https://api.openai.com@relay.invalid/v1', 'https://api.openai.com/v1?x=1', 'http://api.openai.com/v1']) expect(officialProviderForKey('custom', base)).toBeUndefined();
+  });
+  it.each(['openai', 'groq', 'nvidia'] as const)('reports only the visible catalog count for %s', async provider => {
+    const deps = { ...mock(new Response('{}')), fetchMetadata: vi.fn(async () => Response.json({ data: [{ id: secret }, { id: 'another-model' }] })) };
+    const result = await probeOfficialConnection(provider, secret, undefined, deps);
+    expect(deps.fetchMetadata).toHaveBeenCalledWith(provider, secret, expect.any(AbortSignal));
+    expect(result).toMatchObject({ status: 'credential_accepted', visibleModelCount: 2, inferencePermission: 'unverified', freeEligibility: 'unknown' });
+    expect(JSON.stringify(result)).not.toContain(secret);
+    expect(deps.fetchBalance).not.toHaveBeenCalled();
+  });
+  it('keeps OpenRouter key budget distinct from free eligibility', async () => {
+    const deps = { ...mock(new Response('{}')), fetchMetadata: vi.fn(async () => Response.json({ data: { limit: 12, limit_remaining: 3, label: secret, is_free_tier: true } })) };
+    const result = await probeOfficialConnection('openrouter', secret, undefined, deps);
+    expect(result).toMatchObject({ status: 'credential_accepted', keyLimitUsd: 12, keyRemainingUsd: 3, freeEligibility: 'unknown' });
+    expect(JSON.stringify(result)).not.toContain(secret);
+  });
+  it('rejects malformed catalogs, classifies errors and never follows redirects as success', async () => {
+    for (const [response, status] of [[Response.json({ data: [{ missing: true }] }), 'inconclusive'], [new Response(secret, { status: 401 }), 'credential_rejected'], [new Response(secret, { status: 429 }), 'throttled'], [new Response(secret, { status: 302 }), 'inconclusive']] as const) {
+      const deps = { ...mock(new Response('{}')), fetchMetadata: vi.fn(async () => response) };
+      const result = await probeOfficialConnection('groq', secret, undefined, deps);
+      expect(result.status).toBe(status);
+      expect(JSON.stringify(result)).not.toContain(secret);
+    }
+  });
+});

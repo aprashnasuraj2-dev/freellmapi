@@ -2,7 +2,8 @@ import { getProvider } from '../providers/index.js';
 import { proxyFetch } from '../lib/proxy.js';
 import type { KeyValidationResult } from '../providers/base.js';
 
-export type OfficialProvider = 'gemini' | 'deepseek';
+export type OfficialProvider = 'gemini' | 'deepseek' | 'openai' | 'groq' | 'nvidia' | 'openrouter';
+type MetadataProvider = Exclude<OfficialProvider, 'gemini' | 'deepseek'>;
 export const OFFICIAL_PROVIDERS = [
   { id: 'gemini', name: 'Gemini Developer API', auth: 'api-key', inferenceAdapter: 'google',
     setupUrl: 'https://aistudio.google.com/apikey', docsUrl: 'https://ai.google.dev/gemini-api/docs/api-key',
@@ -10,10 +11,36 @@ export const OFFICIAL_PROVIDERS = [
   { id: 'deepseek', name: 'DeepSeek API', auth: 'api-key', inferenceAdapter: 'custom',
     setupUrl: 'https://platform.deepseek.com/api_keys', docsUrl: 'https://api-docs.deepseek.com/',
     accountProbe: 'balance', consumerLoginSupported: false },
+  { id: 'openai', name: 'OpenAI API', auth: 'api-key', inferenceAdapter: 'custom',
+    setupUrl: 'https://platform.openai.com/api-keys', docsUrl: 'https://developers.openai.com/api/reference/resources/models/methods/list',
+    accountProbe: 'models', consumerLoginSupported: false },
+  { id: 'groq', name: 'Groq', auth: 'api-key', inferenceAdapter: 'groq',
+    setupUrl: 'https://console.groq.com/keys', docsUrl: 'https://console.groq.com/docs/models',
+    accountProbe: 'models', consumerLoginSupported: false },
+  { id: 'nvidia', name: 'NVIDIA NIM', auth: 'api-key', inferenceAdapter: 'nvidia',
+    setupUrl: 'https://build.nvidia.com/', docsUrl: 'https://docs.nvidia.com/nim/large-language-models/latest/api-reference.html',
+    accountProbe: 'models', consumerLoginSupported: false },
+  { id: 'openrouter', name: 'OpenRouter', auth: 'api-key', inferenceAdapter: 'openrouter',
+    setupUrl: 'https://openrouter.ai/keys', docsUrl: 'https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key',
+    accountProbe: 'key-info', consumerLoginSupported: false },
 ] as const;
+
+const metadataEndpoints: Record<MetadataProvider, { url: string; platform: string }> = {
+  openai: { url: 'https://api.openai.com/v1/models', platform: 'custom' },
+  groq: { url: 'https://api.groq.com/openai/v1/models', platform: 'groq' },
+  nvidia: { url: 'https://integrate.api.nvidia.com/v1/models', platform: 'nvidia' },
+  openrouter: { url: 'https://openrouter.ai/api/v1/key', platform: 'openrouter' },
+};
 
 export function officialProviderForKey(platform: string, baseUrl: string | null): OfficialProvider | undefined {
   if (platform === 'google') return 'gemini';
+  if (platform === 'groq' || platform === 'nvidia' || platform === 'openrouter') {
+    // Built-in adapters have fixed provider destinations. A stored custom
+    // override must never be relabeled as an official account.
+    const expected = metadataEndpoints[platform].url.replace(/\/(models|key)$/, '');
+    return !baseUrl || baseUrl === expected || baseUrl === expected + '/' ? platform : undefined;
+  }
+  if (platform === 'custom' && baseUrl && ['https://api.openai.com/v1', 'https://api.openai.com/v1/'].includes(baseUrl)) return 'openai';
   // Never identify a lookalike host, userinfo, query, arbitrary path or relay
   // as a direct official account. Only existing exact custom API origins.
   if (platform === 'custom' && baseUrl && [
@@ -35,17 +62,26 @@ export interface OfficialProbe {
   freeEligibility: 'unknown';
   balances?: Balance[];
   upstreamStatus?: number;
+  visibleModelCount?: number;
+  keyLimitUsd?: number | null;
+  keyRemainingUsd?: number | null;
 }
 
 interface ProbeDependencies {
   validateGemini(secret: string): Promise<KeyValidationResult>;
   fetchBalance(secret: string, signal: AbortSignal): Promise<Response>;
+  fetchMetadata?(provider: MetadataProvider, secret: string, signal: AbortSignal): Promise<Response>;
 }
 const defaults: ProbeDependencies = {
   async validateGemini(secret) {
     const provider = getProvider('google');
     if (!provider) throw new Error('Gemini provider is not available');
     return provider.validateKey(secret);
+  },
+  fetchMetadata(provider, secret, signal) {
+    const { url, platform } = metadataEndpoints[provider];
+    return proxyFetch(url, { method: 'GET', headers: { Authorization: 'Bearer ' + secret, Accept: 'application/json' },
+      redirect: 'manual', signal }, platform, 'unknown', 10_000);
   },
   fetchBalance(secret, signal) {
     return proxyFetch('https://api.deepseek.com/user/balance', {
@@ -70,7 +106,7 @@ function balanceRows(value: unknown): Balance[] | undefined {
   return rows;
 }
 
-async function boundedJson(response: Response): Promise<unknown> {
+async function boundedJson(response: Response, maxBytes = 64 * 1024): Promise<unknown> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error('Missing response body');
   const pieces: Uint8Array[] = [];
@@ -80,7 +116,7 @@ async function boundedJson(response: Response): Promise<unknown> {
       const part = await reader.read();
       if (part.done) break;
       size += part.value.byteLength;
-      if (size > 64 * 1024) throw new Error('Balance response too large');
+      if (size > maxBytes) throw new Error('Account metadata response too large');
       pieces.push(part.value);
     }
     return JSON.parse(Buffer.concat(pieces).toString('utf8'));
@@ -89,7 +125,7 @@ async function boundedJson(response: Response): Promise<unknown> {
 
 export async function probeOfficialConnection(provider: OfficialProvider, secret: string, signal?: AbortSignal,
   dependencies: ProbeDependencies = defaults): Promise<OfficialProbe> {
-  const result = (status: ProbeStatus, extra: Partial<Pick<OfficialProbe, 'balances' | 'upstreamStatus'>> = {}): OfficialProbe => ({
+  const result = (status: ProbeStatus, extra: Partial<Pick<OfficialProbe, 'balances' | 'upstreamStatus' | 'visibleModelCount' | 'keyLimitUsd' | 'keyRemainingUsd'>> = {}): OfficialProbe => ({
     provider, status, checkedAt: new Date().toISOString(), inferencePermission: 'unverified', freeEligibility: 'unknown', ...extra,
   });
   try {
@@ -101,13 +137,34 @@ export async function probeOfficialConnection(provider: OfficialProvider, secret
       return result(validation === true ? 'credential_accepted' : 'credential_rejected');
     }
     const deadline = AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]);
-    const response = await dependencies.fetchBalance(secret, deadline);
+    const response = provider === 'deepseek' ? await dependencies.fetchBalance(secret, deadline)
+      : await (dependencies.fetchMetadata ?? defaults.fetchMetadata!)(provider, secret, deadline);
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       const status = response.status;
       return result(status === 401 ? 'credential_rejected' : status === 402 ? 'insufficient_balance'
         : status === 429 ? 'throttled' : status === 403 ? 'permission_unverified'
         : status >= 500 ? 'unavailable' : 'inconclusive', { upstreamStatus: status });
+    }
+    if (provider !== 'deepseek') {
+      const body = await boundedJson(response, 2 * 1024 * 1024) as { data?: unknown } | null;
+      if (provider === 'openrouter') {
+        const data = body?.data;
+        if (!data || typeof data !== 'object' || Array.isArray(data)) return result('inconclusive', { upstreamStatus: response.status });
+        const row = data as Record<string, unknown>;
+        // A key budget is not account credit or evidence of free inference.
+        // Ignore labels, hashes and all arbitrary strings from the upstream.
+        const money = (v: unknown): number | null | undefined => v === null ? null : typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+        const keyLimitUsd = money(row.limit);
+        const keyRemainingUsd = money(row.limit_remaining);
+        if (keyLimitUsd === undefined || keyRemainingUsd === undefined) return result('inconclusive', { upstreamStatus: response.status });
+        return result('credential_accepted', { upstreamStatus: response.status, keyLimitUsd, keyRemainingUsd });
+      }
+      if (!Array.isArray(body?.data) || !body.data.every(row => row && typeof row === 'object' && typeof (row as { id?: unknown }).id === 'string' && (row as { id: string }).id.length > 0)) {
+        return result('inconclusive', { upstreamStatus: response.status });
+      }
+      // Catalog size is not proof of inference permission; return only count.
+      return result('credential_accepted', { upstreamStatus: response.status, visibleModelCount: body.data.length });
     }
     const body = await boundedJson(response) as { is_available?: unknown; balance_infos?: unknown } | null;
     const balances = balanceRows(body?.balance_infos);

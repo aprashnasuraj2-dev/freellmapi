@@ -139,7 +139,7 @@ export default function KeysPage() {
               <ProviderChecklistSection onAddKey={platform => openAddKey(platform as Platform)} />
               <KeylessNotice />
             </div>
-            <OfficialConnectionsSection onAddGemini={() => openAddKey('google')} />
+            <OfficialConnectionsSection onAddProvider={openAddKey} />
             <ProviderList onAddKey={platform => openAddKey(platform ?? '')} />
           </>
         )}
