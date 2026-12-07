@@ -1,7 +1,7 @@
-import { isLocalOnly } from '../lib/local-only-policy.js';
+import { isRestrictedInference } from '../lib/local-only-policy.js';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { OpenAICompatProvider } from './openai-compat.js';
-import { inspectLocalOllamaModel, localOllamaPort, LocalOllamaError } from '../services/local-ollama.js';
+import { ensureLocalOllamaReady, localOllamaPort, LocalOllamaError } from '../services/local-ollama.js';
 
 // Never inherit the process/global dispatcher or a configured relay for the
 // managed loopback data path. Limit this transport to one concurrent connection.
@@ -26,16 +26,16 @@ export class ManagedLocalOllamaProvider extends OpenAICompatProvider {
     if (!body || typeof body !== 'object' || (body as { model?: unknown }).model !== this.tag) {
       throw Object.assign(new Error('Managed local Ollama model identity mismatch.'), { status: 503, code: 'local_model_changed' });
     }
-    if (isLocalOnly()) {
+    if (isRestrictedInference()) {
       const messages = (body as { messages?: unknown }).messages;
       // Do not forward remote image URLs or unqualified media to the daemon.
       if (!Array.isArray(messages) || messages.some(message => {
         const content = message?.content;
         return content != null && typeof content !== 'string' && (!Array.isArray(content) || content.some(block => block?.type !== 'text' || typeof block.text !== 'string'));
-      })) throw Object.assign(new Error('Local-only currently supports text and tool history only.'), { status: 422, code: 'local_media_unsupported' });
+      })) throw Object.assign(new Error('Restricted local inference currently supports text and tool history only.'), { status: 422, code: 'local_media_unsupported' });
     }
     try {
-      const model = await inspectLocalOllamaModel(this.tag, this.digest, init.signal ?? undefined);
+      const model = await ensureLocalOllamaReady(this.tag, this.digest, this.requiredTokens, init.signal ?? undefined);
       if (model.state !== 'resident' || model.contextWindow === undefined) {
         throw new LocalOllamaError(503, 'local_not_ready', 'Local model is not resident with a measured context. Warm it up first.');
       }
