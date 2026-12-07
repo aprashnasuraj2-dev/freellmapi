@@ -287,7 +287,7 @@ describe('native Ollama dashboard integration', () => {
     }, 45_000,
   );
 
-  it('isolates local-only chat, Messages and Responses from an unchecked primary and replay caches', async () => {
+  it.each(['local-only', 'free-only'])('isolates %s chat, Messages and Responses from an unchecked primary and replay caches', async policy => {
     await withDashboard(async (post, token) => {
       resident = true;
       primarySuccess = true;
@@ -311,7 +311,7 @@ describe('native Ollama dashboard integration', () => {
       const body = { model: 'auto:local-policy', max_tokens: 64, temperature: 0,
         messages: [{ role: 'user', content: 'local policy replay isolation fixture' }] };
       const replay = { 'X-FreeLLM-Cache': 'force', 'Idempotency-Key': 'local-policy-fixture' };
-      const strict = { ...replay, 'X-FreeLLM-Routing-Policy': 'local-only', 'X-FreeLLM-Compress': 'aggressive' };
+      const strict = { ...replay, 'X-FreeLLM-Routing-Policy': policy, 'X-FreeLLM-Compress': 'aggressive' };
       const normal = await post('/v1/chat/completions', body, auth, replay);
       expect(normal.status, await normal.clone().text()).toBe(200);
       expect((await normal.json()).choices[0].message.content).toBe('Primary fixture answer.');
@@ -319,7 +319,7 @@ describe('native Ollama dashboard integration', () => {
       // Same body and same replay headers must not return the previous answer.
       const local = await post('/v1/chat/completions', body, auth, strict);
       expect(local.status, await local.clone().text()).toBe(200);
-      expect(local.headers.get('X-FreeLLM-Routing-Policy')).toBe('local-only');
+      expect(local.headers.get('X-FreeLLM-Routing-Policy')).toBe(policy);
       expect(local.headers.get('X-FreeLLM-Cache')).not.toBe('HIT');
       expect(local.headers.get('X-Routed-Via')).toContain(TAG);
       expect((await local.json()).choices[0].message.content).toBe('Local fixture answer.');
@@ -332,10 +332,13 @@ describe('native Ollama dashboard integration', () => {
       expect(chatCount).toBe(3);
       expect(lastChatAuthorization).toBeUndefined();
       expect(primaryCalls.get('/primary/policy/v1/chat/completions')).toBe(1);
-      // Explicit unchecked pins must not silently substitute a local model.
-      const pinned = await post('/v1/chat/completions', { ...body, model: 'unchecked-primary' }, auth, strict);
-      expect(pinned.status).toBe(503);
-      expect((await pinned.json()).error.code).toBe('local_policy_no_route');
+      // Exact local-only pins cannot silently substitute another local model.
+      // Free-only allows safe fallback, but never the unproven custom route.
+      if (policy === 'local-only') {
+        const pinned = await post('/v1/chat/completions', { ...body, model: 'unchecked-primary' }, auth, strict);
+        expect(pinned.status).toBe(503);
+        expect((await pinned.json()).error.code).toBe('local_policy_no_route');
+      }
       // A failed local model must not fall back to the unchecked primary.
       currentDigest = 'b'.repeat(64);
       const stale = await post('/v1/chat/completions', body, auth, strict);
