@@ -408,9 +408,32 @@ function canUseOpenRouterFreePool(accountKeys: readonly number[], now: number): 
   for (const lease of leases.values()) {
     if (ids.has(lease.keyId) && isOpenRouterFreeModel(lease.platform, lease.modelId)) inFlight++;
   }
+  // Failed SQLite writes are retained in the existing memory windows. On
+  // recovery, add this unsettled debt to persisted usage rather than treating
+  // recovery as a new free allowance. These windows only receive failed writes.
+  let pendingDaily = 0;
+  let pendingMinute = 0;
+  for (const [windowKey, window] of windows) {
+    if (!windowKey.startsWith('openrouter:')) continue;
+    for (const id of accountKeys) {
+      const dailySuffix = `:${id}:rpd`;
+      const minuteSuffix = `:${id}:rpm`;
+      const daily = windowKey.endsWith(dailySuffix);
+      const suffix = daily ? dailySuffix : minuteSuffix;
+      if (!daily && !windowKey.endsWith(minuteSuffix)) continue;
+      const model = windowKey.slice('openrouter:'.length, -suffix.length);
+      if (!isOpenRouterFreeModel('openrouter', model)) continue;
+      const start = daily ? dayStart : minuteStart;
+      const used = window.timestamps.filter(ts => ts > start).length;
+      if (daily) pendingDaily += used;
+      else pendingMinute += used;
+      break;
+    }
+  }
   // Account identity and upstream reset alignment are operator inputs; this
   // local admission guard uses the existing UTC daily accounting convention.
-  return persisted.daily + inFlight < openRouterFreeDailyCap() && persisted.minute + inFlight < 20;
+  return persisted.daily + pendingDaily + inFlight < openRouterFreeDailyCap()
+    && persisted.minute + pendingMinute + inFlight < 20;
 }
 
 export function canMakeRequest(
