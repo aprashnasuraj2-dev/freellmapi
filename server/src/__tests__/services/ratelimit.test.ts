@@ -356,6 +356,27 @@ describe('Rate Limiter', () => {
       expect(canMakeRequest('openrouter', free, first, limits)).toBe(true);
     });
 
+    it('retains failed-write debt after the quota database becomes available again', () => {
+      const key = 920099;
+      vi.stubEnv(groupEnv, JSON.stringify([[key]]));
+      const db = getDb();
+      const prepare = db.prepare.bind(db);
+      const broken = vi.spyOn(db, 'prepare').mockImplementation(sql => {
+        if (sql.includes('INSERT INTO rate_limit_usage')) throw new Error('fixture: write unavailable');
+        return prepare(sql);
+      });
+      try {
+        for (let i = 0; i < 20; i++) recordRequestAttempt('openrouter', free, key);
+      } finally { broken.mockRestore(); }
+      expect(canMakeRequest('openrouter', free, key, limits)).toBe(false);
+      vi.advanceTimersByTime(61_000);
+      expect(canMakeRequest('openrouter', free, key, limits)).toBe(true);
+      vi.stubEnv(capEnv, '20');
+      expect(canMakeRequest('openrouter', free, key, limits)).toBe(false);
+      vi.setSystemTime(new Date('2026-12-08T00:02:00Z'));
+      expect(canMakeRequest('openrouter', free, key, limits)).toBe(true);
+    });
+
     it('defaults to a conservative 50 daily attempts and excludes paid usage', () => {
       for (let block = 0; block < 2; block++) {
         for (let i = 0; i < 20; i++) recordRequestAttempt('openrouter', free, first);
