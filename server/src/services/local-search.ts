@@ -33,6 +33,8 @@ export async function runLocalSearch(raw: string, opts: SearchOptions = {}): Pro
   try {
     const data = await new Promise<unknown>((resolve, reject) => {
       const req = http.get(url, { agent: false, signal, headers: { Accept: 'application/json' } }, res => {
+        res.once('aborted', () => reject(Error('Local search response was interrupted.')));
+        res.once('error', reject);
         if (res.statusCode !== 200) {
           res.resume();
           reject(Error('Local search returned HTTP ' + res.statusCode + '. Enable JSON output in SearXNG.'));
@@ -42,10 +44,9 @@ export async function runLocalSearch(raw: string, opts: SearchOptions = {}): Pro
         let bytes = 0;
         res.on('data', (chunk: Buffer) => {
           bytes += chunk.length;
-          if (bytes > 1024 * 1024) { res.destroy(Error('Local search response exceeded the size limit.')); return; }
+          if (bytes > 1024 * 1024) { reject(Error('Local search response exceeded the size limit.')); res.destroy(); return; }
           chunks.push(chunk);
         });
-        res.on('error', reject);
         res.on('end', () => {
           try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
           catch { reject(Error('Invalid JSON from local search.')); }
