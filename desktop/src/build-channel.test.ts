@@ -6,7 +6,7 @@ describe('desktop build channel isolation', () => {
     const stable = desktopIdentity(false);
     const experimental = desktopIdentity(true);
     expect(stable).toMatchObject({ appId: 'com.freellmapi.desktop', dataDirectory: 'FreeLLMAPI', defaultPort: 31415 });
-    expect(experimental).toMatchObject({ appId: 'com.freellmapi.experimental', dataDirectory: 'FreeLLMAPI Experimental', defaultPort: 31416 });
+    expect(experimental).toMatchObject({ appId: 'com.freellmsuraj.desktop', dataDirectory: 'freellm-suraj', defaultPort: 31416 });
     for (const field of ['name','appId','dataDirectory','defaultPort'] as const) expect(experimental[field]).not.toBe(stable[field]);
     expect(Object.isFrozen(experimental)).toBe(true);
   });
