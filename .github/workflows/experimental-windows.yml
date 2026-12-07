@@ -23,15 +23,19 @@ jobs:
       - name: Check isolated artifact names
         shell: pwsh
         run: |
-          $installer = Get-ChildItem desktop/dist-experimental/freellm-suraj-Setup-*.exe
-          $portable = Get-ChildItem desktop/dist-experimental/freellm-suraj-*-x64.zip
+          $installer = Get-Item desktop/dist-experimental/freellm-suraj-Setup-1.0.0-experimental.1.exe
+          $portable = Get-Item desktop/dist-experimental/freellm-suraj-1.0.0-experimental.1-x64.zip
+          foreach ($file in @($installer, $portable)) { if ($file.Length -lt 1MB) { throw 'Unexpectedly small build artifact' } }
           if (!$installer -or !$portable) { throw 'Experimental artifacts missing' }
           if (@($installer).Count -ne 1 -or @($portable).Count -ne 1) { throw 'Ambiguous artifact set' }
+          $resources = 'desktop/dist-experimental/win-unpacked/resources'
+          foreach ($file in @('app.asar','client-dist/index.html','setup-chatgpt-plan.ps1','start-claude-suraj.ps1')) { if (!(Test-Path (Join-Path $resources $file) -PathType Leaf)) { throw "Missing packaged resource: $file" } }
           $hashes = Get-FileHash $installer.FullName, $portable.FullName -Algorithm SHA256
           $manifest = [ordered]@{
             product = 'freellm-suraj'
             version = '1.0.0-experimental.1'
             sourceCommit = (git rev-parse HEAD)
+            requestedHead = '${{ github.event.pull_request.head.sha || github.sha }}'
             target = 'windows-x64'
             releaseChannel = 'experimental'
             artifacts = @($hashes | ForEach-Object { @{ file = (Split-Path $_.Path -Leaf); sha256 = $_.Hash.ToLowerInvariant() } })
