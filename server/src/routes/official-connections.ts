@@ -22,13 +22,34 @@ const stageTargets = {
   openrouter: { platform: 'openrouter', baseUrl: null },
 } as const;
 
+// Keep the staging policy explicit: ASCII C0 controls and DEL only.
+function isAsciiControl(character: string): boolean {
+  const code = character.charCodeAt(0);
+  return code <= 31 || code === 127;
+}
+
+function sanitizeLabel(label: string): string {
+  let result = '';
+  let inControlRun = false;
+  for (const character of label) {
+    if (isAsciiControl(character)) {
+      if (!inControlRun) result += ' ';
+      inControlRun = true;
+    } else {
+      result += character;
+      inControlRun = false;
+    }
+  }
+  return result.trim();
+}
+
 // Store a credential without enabling inference, automatic discovery, or
 // health jobs. Explicit metadata checks are available even while disabled.
 // Activation continues through the existing operator-controlled Keys UI.
 officialConnectionsRouter.post('/stage', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const parsed = stageSchema.safeParse(req.body);
-  if (!parsed.success || parsed.data.key === NO_KEY || /[\u0000-\u001f\u007f]/.test(parsed.data.key)) {
+  if (!parsed.success || parsed.data.key === NO_KEY || Array.from(parsed.data.key).some(isAsciiControl)) {
     res.status(400).json({ error: { message: 'Invalid official provider credential.' } }); return;
   }
   const { provider, key, label } = parsed.data;
@@ -47,7 +68,7 @@ officialConnectionsRouter.post('/stage', (req, res) => {
     }
   }
   const { encrypted, iv, authTag } = encrypt(key);
-  const safeLabel = label?.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim() || OFFICIAL_PROVIDERS.find(p => p.id === provider)!.name;
+  const safeLabel = (label === undefined ? undefined : sanitizeLabel(label)) || OFFICIAL_PROVIDERS.find(p => p.id === provider)!.name;
   const inserted = db.prepare("INSERT INTO api_keys (platform, base_url, label, encrypted_key, iv, auth_tag, enabled, status) VALUES (?, ?, ?, ?, ?, ?, 0, 'unknown')")
     .run(target.platform, target.baseUrl, safeLabel, encrypted, iv, authTag);
   res.status(201).json({ keyId: Number(inserted.lastInsertRowid), provider, enabled: false, created: true });
