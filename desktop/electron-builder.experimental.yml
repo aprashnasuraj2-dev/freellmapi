@@ -10,8 +10,7 @@ extraMetadata:
   name: freellm-suraj
   version: 1.0.0-experimental.1
 extraResources:
-  - from: client-dist
-    to: client-dist
+  # client-dist is inherited from the base configuration; do not copy twice.
   - from: scripts/setup-chatgpt-plan.ps1
     to: setup-chatgpt-plan.ps1
   - from: scripts/start-claude-suraj.ps1
