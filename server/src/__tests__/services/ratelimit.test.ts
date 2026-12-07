@@ -11,6 +11,7 @@ import {
   getCooldownDurationForLimit,
   recentHitCount,
   canUseProvider,
+  canUseProviderMinute,
   canUseProviderTokens,
   acquireLease,
   releaseLease,
@@ -318,6 +319,79 @@ describe('Rate Limiter', () => {
       expect(canUseProvider('requesty', testId)).toBe(true); // 179 < 180
       recordRequest('requesty', 'mistral/leanstral-1-5', testId);
       expect(canUseProvider('requesty', testId)).toBe(false); // 180 >= 180
+    });
+  });
+
+  describe('explicit shared upstream account partitions', () => {
+    const groupEnv = 'PROVIDER_QUOTA_ACCOUNT_GROUPS_NVIDIA';
+    const minuteEnv = 'PROVIDER_MINUTE_REQUEST_CAP_NVIDIA';
+    const dailyEnv = 'PROVIDER_DAILY_REQUEST_CAP_NVIDIA';
+    const tokenEnv = 'PROVIDER_DAILY_TOKEN_CAP_NVIDIA';
+    const envs = [groupEnv, minuteEnv, dailyEnv, tokenEnv];
+    let saved: (string | undefined)[];
+    let first: number;
+    let second: number;
+    let separate: number;
+    const model = 'shared-account-fixture';
+    const limits = { rpm: 2, rpd: 2, tpm: 1000, tpd: 1000 };
+    beforeEach(() => {
+      saved = envs.map(env => process.env[env]);
+      first = testId * 4 + 1;
+      second = first + 1;
+      separate = first + 2;
+      process.env[groupEnv] = JSON.stringify([[first, second], [separate]]);
+      process.env[minuteEnv] = '2';
+      process.env[dailyEnv] = '2';
+      process.env[tokenEnv] = '1000';
+    });
+    afterEach(() => envs.forEach((env, i) => {
+      if (saved[i] === undefined) delete process.env[env];
+      else process.env[env] = saved[i];
+    }));
+
+    it('shares settled and provisional usage across siblings but not separate accounts', () => {
+      recordRequest('nvidia', model, first);
+      recordTokens('nvidia', model, first, 400);
+      const lease = acquireLease('nvidia', model, first, 400);
+      try {
+        for (const id of [first, second]) {
+          expect(canMakeRequest('nvidia', model, id, limits)).toBe(false);
+          expect(canUseTokens('nvidia', model, id, 201, limits)).toBe(false);
+          expect(canUseTokens('nvidia', model, id, 200, limits)).toBe(true);
+          expect(canUseProvider('nvidia', id)).toBe(false);
+          expect(canUseProviderMinute('nvidia', id)).toBe(false);
+          expect(canUseProviderTokens('nvidia', id, model, 201)).toBe(false);
+          expect(canUseProviderTokens('nvidia', id, model, 200)).toBe(true);
+        }
+        expect(canMakeRequest('nvidia', model, separate, limits)).toBe(true);
+        expect(canUseProviderMinute('nvidia', separate)).toBe(true);
+        expect(canUseProviderTokens('nvidia', separate, model, 1000)).toBe(true);
+      } finally { releaseLease(lease); }
+      expect(canUseProvider('nvidia', second)).toBe(true);
+      expect(canUseProviderTokens('nvidia', second, model, 600)).toBe(true);
+    });
+
+    it('counts across models only for provider-wide caps', () => {
+      const a = acquireLease('nvidia', 'other-model', first, 900);
+      try {
+        expect(canMakeRequest('nvidia', model, second, { ...limits, rpm: 1 })).toBe(true);
+        expect(canUseTokens('nvidia', model, second, 1000, limits)).toBe(true);
+        expect(canUseProviderTokens('nvidia', second, model, 101)).toBe(false);
+      } finally { releaseLease(a); }
+    });
+
+    it('denies ambiguous partitions and undeclared credentials without falling back', () => {
+      expect(canMakeRequest('nvidia', model, separate + 1, limits)).toBe(false);
+      for (const raw of ['not-json', '[]', JSON.stringify([[first, second], [second]]), '[[0]]', '[[1.5]]', '[["1"]]']) {
+        process.env[groupEnv] = raw;
+        expect(canMakeRequest('nvidia', model, first, limits)).toBe(false);
+        expect(canUseTokens('nvidia', model, first, 1, limits)).toBe(false);
+        expect(canUseProvider('nvidia', first)).toBe(false);
+        expect(canUseProviderMinute('nvidia', first)).toBe(false);
+        expect(canUseProviderTokens('nvidia', first, model, 1)).toBe(false);
+      }
+      delete process.env[groupEnv];
+      expect(canMakeRequest('nvidia', model, first, limits)).toBe(true);
     });
   });
 
