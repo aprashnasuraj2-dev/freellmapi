@@ -202,6 +202,7 @@ interface KeyRow {
   auth_tag: string;
   status: string;
   enabled: number;
+  activation_required: number;
   base_url: string | null;
   // Optional JSON array of model_id strings this key may serve; NULL = every
   // model of its platform (#657).
