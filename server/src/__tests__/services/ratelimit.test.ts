@@ -22,6 +22,8 @@ import {
   getProviderDailyTokenCap,
 } from '../../services/ratelimit.js';
 import { parseRetryAfterMs } from '../../providers/base.js';
+import { recordQuotaObservation } from '../../services/provider-quota.js';
+import { OPENROUTER_FREE_DAILY_POOL } from '../../lib/quota-account-groups.js';
 
 function removeDbFile(dbPath: string) {
   for (const suffix of ['', '-shm', '-wal']) {
@@ -354,6 +356,45 @@ describe('Rate Limiter', () => {
         expect(canMakeRequest('openrouter', 'fixture/paid', second, limits)).toBe(true);
       } finally { releaseLease(lease); }
       expect(canMakeRequest('openrouter', free, first, limits)).toBe(true);
+    });
+
+    it('reconciles the authenticated remaining allowance with subsequent attempts and leases', () => {
+      // Ten gateway attempts are already reflected in an upstream snapshot
+      // reporting three remaining. External usage must constrain admission.
+      for (let i = 0; i < 10; i++) recordRequestAttempt('openrouter', free, first);
+      vi.advanceTimersByTime(61_000);
+      const observedAt = new Date().toISOString();
+      recordQuotaObservation({
+        platform: 'openrouter', keyId: first, quotaPoolKey: OPENROUTER_FREE_DAILY_POOL,
+        metric: 'requests', limit: 50, remaining: 3, source: 'quota_api',
+        observedAt, resetAt: '2026-12-08T00:00:00.000Z', resetStrategy: 'fixed_calendar',
+      });
+      expect(canMakeRequest('openrouter', free, second, limits)).toBe(true);
+      vi.advanceTimersByTime(1);
+      recordRequestAttempt('openrouter', free, second);
+      const lease = acquireLease('openrouter', free, first, 10);
+      try {
+        expect(canMakeRequest('openrouter', free, second, limits)).toBe(true);
+        recordRequestAttempt('openrouter', 'openrouter/free', second);
+        expect(canMakeRequest('openrouter', free, first, limits)).toBe(false);
+        expect(canMakeRequest('openrouter', free, separate, limits)).toBe(true);
+      } finally { releaseLease(lease); }
+      expect(canMakeRequest('openrouter', free, second, limits)).toBe(true);
+      recordRequestAttempt('openrouter', free, second);
+      expect(canMakeRequest('openrouter', free, first, limits)).toBe(false);
+      vi.setSystemTime(new Date('2026-12-08T00:02:00Z'));
+      expect(canMakeRequest('openrouter', free, first, limits)).toBe(true);
+    });
+
+    it('does not let a generous reported allowance increase the local ceiling', () => {
+      recordQuotaObservation({
+        platform: 'openrouter', keyId: first, quotaPoolKey: OPENROUTER_FREE_DAILY_POOL,
+        metric: 'requests', limit: 1000, remaining: 1000, source: 'quota_api',
+        observedAt: new Date().toISOString(), resetAt: '2026-12-08T00:00:00.000Z', resetStrategy: 'fixed_calendar',
+      });
+      vi.stubEnv(capEnv, '1');
+      recordRequestAttempt('openrouter', free, first);
+      expect(canMakeRequest('openrouter', free, second, limits)).toBe(false);
     });
 
     it('retains failed-write debt after the quota database becomes available again', () => {
