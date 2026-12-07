@@ -54,6 +54,12 @@ export function localOnlyMiddleware(req: Request, res: Response, next: NextFunct
   const mode = required || header === 'local-only' ? 'local-only'
     : consent === 'allow-billable' ? 'billable-consented' : 'free-only';
   res.setHeader('X-FreeLLM-Routing-Policy', mode);
+  // Model discovery is metadata-only, needed by Claude/OpenAI clients.
+  // Preserve the original narrower local-only contract. A listed model is
+  // not a spending authorization; inference is independently gated.
+  if (mode === 'free-only' && req.method === 'GET' && path === '/v1/models') {
+    storage.run(Object.freeze({ mode }), next); return;
+  }
   if (req.method !== 'POST' || !supported.has(path)) {
     deny(req, res, 403, 'local_policy_unsupported', 'This endpoint is not enabled for the restricted routing policy.'); return;
   }
