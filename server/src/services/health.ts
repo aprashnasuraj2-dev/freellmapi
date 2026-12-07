@@ -285,13 +285,15 @@ function currentHealthIdentity(db: ReturnType<typeof getDb>, row: {
   id: number; platform: string; base_url: string | null; encrypted_key: string; iv: string; auth_tag: string;
   enabled: number; activation_required: number; proxy_encrypted?: string | null; proxy_iv?: string | null; proxy_auth_tag?: string | null;
 }): boolean {
-  if (getDb() !== db) return false;
-  const current = db.prepare('SELECT * FROM api_keys WHERE id = ?').get(row.id) as typeof row | undefined;
-  return !!current && current.platform === row.platform && current.base_url === row.base_url
-    && current.encrypted_key === row.encrypted_key && current.iv === row.iv && current.auth_tag === row.auth_tag
-    && current.enabled === row.enabled && current.activation_required === row.activation_required
-    && current.proxy_encrypted === row.proxy_encrypted && current.proxy_iv === row.proxy_iv
-    && current.proxy_auth_tag === row.proxy_auth_tag;
+  try {
+    if (getDb() !== db) return false;
+    const current = db.prepare('SELECT * FROM api_keys WHERE id = ?').get(row.id) as typeof row | undefined;
+    return !!current && current.platform === row.platform && current.base_url === row.base_url
+      && current.encrypted_key === row.encrypted_key && current.iv === row.iv && current.auth_tag === row.auth_tag
+      && current.enabled === row.enabled && current.activation_required === row.activation_required
+      && current.proxy_encrypted === row.proxy_encrypted && current.proxy_iv === row.proxy_iv
+      && current.proxy_auth_tag === row.proxy_auth_tag;
+  } catch { return false; }
 }
 
 export async function checkKeyHealth(keyId: number): Promise<KeyStatus> {
