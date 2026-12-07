@@ -656,6 +656,9 @@ export function searchStatus(): SearchStatus {
       : 'ready';
     return { engine: row.model_id, platform: row.platform, state };
   });
+  // Configuration does not prove reachability; use a distinct local state
+  // alongside existing provider readiness, without spending a search request.
+  if (localSearchConfigured()) engines.unshift({ engine: 'searxng', platform: 'local-searxng', state: 'ready' });
   const inCatalog = new Set(allEngineRows().map(r => r.platform));
   const missing = [...new Set(keys.map(k => k.platform))]
     .filter(p => isSearchPlatform(p) && !inCatalog.has(p))
@@ -720,6 +723,7 @@ function searchChain(engine: string | undefined, engineRowId?: number): SearchEn
 export async function runSearch(query: string, opts: SearchOptions = {}): Promise<SearchResponse> {
   // Prefer the operator's own search index for ordinary web_search calls.
   // Explicit engine selections still use the existing provider pool unchanged.
+  if (opts.engine === 'searxng' && !localSearchConfigured()) throw new SearchError('Local SearXNG is not configured.', 503, 'local_search_unconfigured');
   if (localSearchConfigured() && opts.engineRowId === undefined && (!opts.engine || opts.engine === 'auto' || opts.engine === 'searxng')) {
     try { return await runLocalSearch(query, opts); }
     catch (err) {
