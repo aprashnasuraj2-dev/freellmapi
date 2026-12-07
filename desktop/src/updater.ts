@@ -52,6 +52,7 @@ function withCheckTimeout<T>(p: Promise<T>, what: string): Promise<T> {
 }
 
 export interface UpdaterHooks {
+  disabled?: boolean;
   /** The dashboard's opt-in (settings table `update_check_enabled`). */
   autoCheckEnabled: () => boolean;
   /** Writes a database backup and returns its file name; runs before every
@@ -118,6 +119,10 @@ function message(err: unknown): string {
 
 export function initUpdater(options: UpdaterHooks): void {
   hooks = options;
+  if (options.disabled) {
+    state = { phase: 'unsupported', reason: 'package' };
+    return;
+  }
   const unsupported = updateSupport({
     isPackaged: app.isPackaged,
     platform: process.platform,
