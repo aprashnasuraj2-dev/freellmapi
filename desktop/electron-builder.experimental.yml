@@ -1,0 +1,20 @@
+# Opt-in local Windows qualification artifact. Never use the stable release
+# workflow or Store identity for this channel.
+extends: ./electron-builder.yml
+appId: com.freellmapi.experimental
+productName: FreeLLMAPI Experimental
+directories:
+  output: dist-experimental
+publish: null
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+  artifactName: "FreeLLMAPI-Experimental-${version}-${arch}.${ext}"
+nsis:
+  artifactName: "FreeLLMAPI-Experimental-Setup-${version}.${ext}"
+  shortcutName: FreeLLMAPI Experimental
+  uninstallDisplayName: FreeLLMAPI Experimental
+  deleteAppDataOnUninstall: false
