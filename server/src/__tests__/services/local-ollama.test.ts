@@ -307,6 +307,15 @@ describe('native Ollama dashboard integration', () => {
       const entry = db.prepare('INSERT INTO profile_models (profile_id, model_db_id, priority, enabled) VALUES (?, ?, ?, 1)');
       entry.run(profile.id, primary.registered[0]!.modelDbId, 1);
       entry.run(profile.id, localId, 2);
+      const preview = await post('/api/fallback/preflight', { model: 'auto:local-policy', mode: policy, minContext: 64, tools: false }, token);
+      expect(preview.status).toBe(200);
+      expect((await preview.json()).rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ modelId: 'unchecked-primary', result: 'excluded', reasons: expect.arrayContaining(['cost-policy-denied']) }),
+        expect.objectContaining({ modelId: TAG, result: 'candidate' }),
+      ]));
+      expect(chatCount).toBe(0);
+      expect(primaryCalls.size).toBe(0);
+      expect(localOllamaSlot(addr.port)).toBeUndefined();
       const auth = getUnifiedApiKey();
       const body = { model: 'auto:local-policy', max_tokens: 64, temperature: 0,
         messages: [{ role: 'user', content: 'local policy replay isolation fixture' }] };
