@@ -432,7 +432,13 @@ describe('Rate Limiter', () => {
         vi.stubEnv(capEnv, invalid);
         expect(canMakeRequest('openrouter', free, second, limits)).toBe(false);
       }
-      vi.stubEnv(capEnv, '1000'); // operator-confirmed allowance; never inferred from a key
+      vi.stubEnv(capEnv, '1000'); // setting alone cannot establish entitlement
+      expect(canMakeRequest('openrouter', free, second, limits)).toBe(false);
+      recordQuotaObservation({
+        platform: 'openrouter', keyId: first, quotaPoolKey: OPENROUTER_FREE_DAILY_POOL,
+        metric: 'requests', limit: 1000, remaining: 950, source: 'quota_api',
+        observedAt: new Date().toISOString(), resetAt: '2026-12-08T00:00:00.000Z', resetStrategy: 'fixed_calendar',
+      });
       expect(canMakeRequest('openrouter', free, second, limits)).toBe(true);
       vi.stubEnv(capEnv, undefined);
       vi.setSystemTime(new Date('2026-12-08T00:02:00Z'));
