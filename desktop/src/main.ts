@@ -296,9 +296,11 @@ if (!app.requestSingleInstanceLock()) {
     process.env.FREEAPI_VERSION = app.getVersion();
     if (desktopChannel.experimental) {
       process.env.FREELLMAPI_UPDATE_CHECK = 'off';
-      // Experimental installers start conservatively. The operator can opt
-      // into per-request spending consent, but never an implicit legacy mode.
-      if (process.env.FREELLMAPI_COST_POLICY !== 'consent') process.env.FREELLMAPI_COST_POLICY = 'free-only';
+      // Use the ordinary curated catalog and provider routing, including keyless
+      // services. Cost/entitlement probes are advisory, not an experimental
+      // admission prerequisite. Explicitly configured optional policies remain opt-in.
+      process.env.FREELLMAPI_COST_POLICY ??= 'legacy';
+      process.env.FREELLMAPI_EXPERIMENTAL_CHANNEL = 'freellm-suraj';
       // A long agent session consists of bounded individual requests. Avoid
       // disabling timeouts or extending them indefinitely on provider failure.
       process.env.STRICT_FALLBACK_DEADLINE ??= '1';
