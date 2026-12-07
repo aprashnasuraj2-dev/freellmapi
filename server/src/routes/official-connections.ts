@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { getDb } from '../db/index.js';
 import { decrypt, encrypt } from '../lib/crypto.js';
 import { NO_KEY } from '../services/custom-endpoint.js';
+import { recordQuotaObservation } from '../services/provider-quota.js';
+import { OPENROUTER_FREE_DAILY_POOL } from '../lib/quota-account-groups.js';
 import { OFFICIAL_PROVIDERS, officialProviderForKey, probeOfficialConnection, previewOfficialCatalog } from '../services/official-connections.js';
 
 export const officialConnectionsRouter = Router();
@@ -92,7 +94,8 @@ officialConnectionsRouter.post('/:id/probe', async (req, res) => {
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(id) || id < 1) {
     res.status(400).json({ error: { message: 'Invalid credential reference.' } }); return;
   }
-  const row = getDb().prepare('SELECT id, platform, base_url, enabled, status, encrypted_key, iv, auth_tag FROM api_keys WHERE id = ?').get(id) as
+  const db = getDb();
+  const row = db.prepare('SELECT id, platform, base_url, enabled, status, encrypted_key, iv, auth_tag FROM api_keys WHERE id = ?').get(id) as
     (KeyMetadata & { encrypted_key: string; iv: string; auth_tag: string }) | undefined;
   const provider = row && officialProviderForKey(row.platform, row.base_url);
   if (!row || !provider) { res.status(404).json({ error: { message: 'Official connection not found.' } }); return; }
@@ -111,7 +114,30 @@ officialConnectionsRouter.post('/:id/probe', async (req, res) => {
   res.once('close', onClose);
   try {
     const result = await probeOfficialConnection(provider, secret, controller.signal);
-    if (!res.destroyed && !res.headersSent) res.json(result);
+    if (controller.signal.aborted || res.destroyed || res.headersSent) return;
+    // A response from an old credential must not be attributed to a rotated
+    // or replaced key row. Revalidate the exact encrypted identity after I/O.
+    const current = db.prepare('SELECT platform, base_url, encrypted_key, iv, auth_tag FROM api_keys WHERE id = ?').get(id) as
+      Pick<typeof row, 'platform' | 'base_url' | 'encrypted_key' | 'iv' | 'auth_tag'> | undefined;
+    if (getDb() !== db || !current || current.platform !== row.platform || current.base_url !== row.base_url
+      || current.encrypted_key !== row.encrypted_key || current.iv !== row.iv || current.auth_tag !== row.auth_tag) {
+      res.status(409).json({ error: { message: 'Credential changed during the check. Please check again.' } }); return;
+    }
+    const quota = result.freeModelDailyRequests;
+    let freeQuotaRecorded: boolean | undefined;
+    if (provider === 'openrouter' && quota) {
+      const observed = new Date(quota.observedFrom);
+      const resetAt = new Date(observed.setUTCHours(24, 0, 0, 0)).toISOString();
+      // Metadata can tighten admission but is never spending authorization.
+      try {
+        freeQuotaRecorded = !!recordQuotaObservation({
+          platform: 'openrouter', keyId: id, quotaPoolKey: OPENROUTER_FREE_DAILY_POOL,
+          metric: 'requests', limit: quota.limit, remaining: quota.remaining,
+          resetAt, resetStrategy: 'fixed_calendar', source: 'quota_api', observedAt: quota.observedFrom,
+        });
+      } catch { freeQuotaRecorded = false; }
+    }
+    res.json({ ...result, freeQuotaRecorded });
   } finally {
     res.off('close', onClose);
     pending.delete(id);
