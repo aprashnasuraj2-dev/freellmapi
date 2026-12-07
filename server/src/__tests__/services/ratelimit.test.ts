@@ -5,6 +5,7 @@ import {
   canMakeRequest,
   canUseTokens,
   recordRequest,
+  recordRequestAttempt,
   recordTokens,
   getRateLimitStatus,
   getNextCooldownDuration,
@@ -319,6 +320,61 @@ describe('Rate Limiter', () => {
       expect(canUseProvider('requesty', testId)).toBe(true); // 179 < 180
       recordRequest('requesty', 'mistral/leanstral-1-5', testId);
       expect(canUseProvider('requesty', testId)).toBe(false); // 180 >= 180
+    });
+  });
+
+  describe('OpenRouter free allowance admission', () => {
+    const groupEnv = 'PROVIDER_QUOTA_ACCOUNT_GROUPS_OPENROUTER';
+    const capEnv = 'OPENROUTER_FREE_DAILY_REQUEST_CAP';
+    const limits = { rpm: null, rpd: null, tpm: null, tpd: null };
+    const first = 920001;
+    const second = 920002;
+    const separate = 920003;
+    const free = 'fixture/model:free';
+    beforeEach(() => {
+      initDb(':memory:');
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-07T10:00:00Z'));
+      vi.stubEnv(groupEnv, JSON.stringify([[first, second], [separate]]));
+      vi.stubEnv(capEnv, undefined);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    });
+
+    it('shares the 20-per-minute cap across free models and credentials', () => {
+      for (let i = 0; i < 19; i++) recordRequestAttempt('openrouter', free, first);
+      for (let i = 0; i < 25; i++) recordRequestAttempt('openrouter', 'fixture/paid', second);
+      expect(canMakeRequest('openrouter', 'openrouter/free', second, limits)).toBe(true);
+      const lease = acquireLease('openrouter', 'openrouter/free', second, 10);
+      try {
+        expect(canMakeRequest('openrouter', free, first, limits)).toBe(false);
+        expect(canMakeRequest('openrouter', free, separate, limits)).toBe(true);
+        expect(canMakeRequest('openrouter', 'fixture/paid', second, limits)).toBe(true);
+      } finally { releaseLease(lease); }
+      expect(canMakeRequest('openrouter', free, first, limits)).toBe(true);
+    });
+
+    it('defaults to a conservative 50 daily attempts and excludes paid usage', () => {
+      for (let block = 0; block < 2; block++) {
+        for (let i = 0; i < 20; i++) recordRequestAttempt('openrouter', free, first);
+        vi.advanceTimersByTime(61_000);
+      }
+      for (let i = 0; i < 10; i++) recordRequestAttempt('openrouter', 'openrouter/free', second);
+      vi.advanceTimersByTime(61_000);
+      expect(canMakeRequest('openrouter', free, first, limits)).toBe(false);
+      expect(canMakeRequest('openrouter', free, separate, limits)).toBe(true);
+      expect(canMakeRequest('openrouter', 'fixture/paid', second, limits)).toBe(true);
+      for (const invalid of ['0', '1001', 'NaN', '']) {
+        vi.stubEnv(capEnv, invalid);
+        expect(canMakeRequest('openrouter', free, second, limits)).toBe(false);
+      }
+      vi.stubEnv(capEnv, '1000'); // operator-confirmed allowance; never inferred from a key
+      expect(canMakeRequest('openrouter', free, second, limits)).toBe(true);
+      vi.stubEnv(capEnv, undefined);
+      vi.setSystemTime(new Date('2026-12-08T00:02:00Z'));
+      expect(canMakeRequest('openrouter', free, second, limits)).toBe(true);
     });
   });
 
