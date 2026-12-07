@@ -99,6 +99,12 @@ export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPor
     if (result.response !== 1 || win.isDestroyed()) throw new Error('Canceled.');
   }
 
+  ipcMain.handle('freeapi:chatgpt-setup', guarded(async () => {
+    if (!desktopChannel.experimental || process.platform !== 'win32' || !app.isPackaged) throw new Error('Setup script is available in the Windows experimental installer.');
+    const script = path.join(process.resourcesPath, 'setup-chatgpt-plan.ps1');
+    if (!existsSync(script)) throw new Error('Setup script missing.');
+    shell.showItemInFolder(script);
+  }));
   ipcMain.handle('freeapi:chatgpt-status', guarded(async () => {
     if (!available()) return { available: false, status: 'disconnected', sharing: false, account: '' };
     return { available: true, ...state(await (await runtime()).getSession()) };
