@@ -16,6 +16,7 @@ const metadataUrls = new Set([
   'https://api.openai.com/v1/models', 'https://api.deepseek.com/user/balance',
   'https://api.deepseek.com/models', 'https://api.deepseek.com/v1/models',
   'https://api.groq.com/openai/v1/models', 'https://integrate.api.nvidia.com/v1/models',
+  'https://generativelanguage.googleapis.com/v1beta/models',
 ]);
 const isFreeVariant = (id: string) => /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+:free$/.test(id);
 const revision = (row: Pick<Credential, 'platform' | 'base_url' | 'encrypted_key' | 'iv' | 'auth_tag'>) =>
@@ -30,7 +31,13 @@ export function rememberFreeCatalog(db: Db, row: Pick<Credential, 'id' | 'platfo
   invalidateFreeCatalog(db, row.id);
   const at = Date.parse(preview.checkedAt);
   if (preview.provider !== 'openrouter' || row.platform !== 'openrouter' || preview.truncated || !currentTime(at, Date.now())) return;
-  const ids = new Set(preview.models.filter(m => m.pricing === 'advertised_zero' && isFreeVariant(m.id)).map(m => m.id));
+  const ids = new Set<string>();
+  const seen = new Set<string>();
+  for (const model of preview.models) {
+    if (seen.has(model.id)) { ids.delete(model.id); continue; }
+    seen.add(model.id);
+    if (model.pricing === 'advertised_zero' && isFreeVariant(model.id)) ids.add(model.id);
+  }
   let map = evidence.get(db);
   if (!map) { map = new Map(); evidence.set(db, map); }
   map.set(row.id, { revision: revision(row), at, ids });
