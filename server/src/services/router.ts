@@ -39,7 +39,8 @@ import { passesContextWindowFloor } from '../lib/min-context-window.js';
 import { isUnifyEnabled, getModelGroups, resolveRequestedIdForDispatch } from './model-groups.js';
 import { getActiveProfileId } from './profile-models.js';
 import { getClientContext } from '../lib/client-context.js';
-import { localOnlyPolicy } from '../lib/local-only-policy.js';
+import { isFreeOnly, localOnlyPolicy } from '../lib/local-only-policy.js';
+import { freeCloudModelCandidate, freeCloudKeyAllowed } from '../lib/cost-admission.js';
 import { customEndpointKeyIds, NO_KEY } from './custom-endpoint.js';
 import { ManagedLocalOllamaProvider } from '../providers/managed-local-ollama.js';
 import { localOllamaPort } from './local-ollama.js';
@@ -1724,8 +1725,9 @@ function cachedDecrypt(keyId: number, ct: string, iv: string, authTag: string): 
 
 function localPolicyAllows(db: Db, entry: ChainRow): boolean {
   const policy = localOnlyPolicy();
-  if (!policy) return true;
-  if (entry.platform !== 'custom' || (policy.exactTag !== undefined && entry.model_id !== policy.exactTag)) return false;
+  if (!policy && !isFreeOnly()) return true;
+  if (!policy && freeCloudModelCandidate(entry.platform, entry.model_id)) return true;
+  if (entry.platform !== 'custom' || (policy?.exactTag !== undefined && entry.model_id !== policy.exactTag)) return false;
   return !!db.prepare('SELECT 1 FROM local_ollama_models WHERE model_db_id = ?').get(entry.model_db_id);
 }
 
@@ -1822,6 +1824,7 @@ function selectKeyForModel(entry: ChainRow, estimatedTokens: number, skipKeys?: 
     idx++;
 
     if (endpointKeyIds && !endpointKeyIds.has(key.id)) { note('custom-key-mismatch'); continue; }
+    if (isFreeOnly() && !managedLocal && !freeCloudKeyAllowed(db, key, entry.model_id)) { note('cost-policy-evidence-missing'); continue; }
 
     const skipId = `${entry.platform}:${entry.model_id}:${key.id}`;
     if (skipKeys?.has(skipId)) { note('already-failed-this-request'); continue; }
