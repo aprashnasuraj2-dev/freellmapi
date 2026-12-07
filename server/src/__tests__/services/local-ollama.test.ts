@@ -7,6 +7,7 @@ import { mintDashboardToken } from '../helpers/auth.js';
 import { runCustomModelSync } from '../../services/custom-model-sync.js';
 import { registerCustomModels } from '../../services/custom-model-register.js';
 import { clearAllCooldowns, resetLeases, resetKeyLocalityCache } from '../../services/ratelimit.js';
+import { clearAllPenalties } from '../../services/router.js';
 import { localOllamaSlot } from '../../lib/local-ollama-slot.js';
 import { clearAllPenalties } from '../../services/router.js';
 import { resetModelFailureWindows } from '../../lib/fallback-loop.js';
