@@ -7,7 +7,7 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db/index.js';
-import { getAllPenalties, getRoutingScores, getRoutingStrategy, setRoutingStrategy, setCustomWeights, getExploreEnabled, setExploreEnabled, getPeakHoursConfig, setPeakHoursConfig, getActiveRoutingWeights, getKeySelectionStrategy, setKeySelectionStrategy } from '../services/router.js';
+import { previewRestrictedCandidates, getAllPenalties, getRoutingScores, getRoutingStrategy, setRoutingStrategy, setCustomWeights, getExploreEnabled, setExploreEnabled, getPeakHoursConfig, setPeakHoursConfig, getActiveRoutingWeights, getKeySelectionStrategy, setKeySelectionStrategy } from '../services/router.js';
 import { BANDIT_PRESETS, isValidTimezone, type RoutingStrategy } from '../services/scoring.js';
 import { effectiveMonthlyBudget, monthlyBudgetScore, parseBudget } from '../lib/budget.js';
 import { getModelGroups } from '../services/model-groups.js';
@@ -22,6 +22,15 @@ import { getDecisionRoutingStatus, setDecisionRoutingSettings } from '../service
 import { reasoningControlFor } from '../lib/reasoning-control.js';
 
 export const fallbackRouter = Router();
+
+const preflightSchema = z.object({ model: z.string().trim().min(1).max(300), mode: z.enum(['local-only', 'free-only']), minContext: z.number().int().min(0).max(10_000_000), tools: z.boolean() });
+fallbackRouter.post('/preflight', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const input = preflightSchema.safeParse(req.body);
+  if (!input.success) { res.status(400).json({ error: { message: 'Invalid routing preflight.' } }); return; }
+  try { res.json(previewRestrictedCandidates(input.data.model, input.data.mode, input.data.minContext, input.data.tools)); }
+  catch { res.status(400).json({ error: { message: 'Could not resolve this model or chain.' } }); }
+});
 
 // Dashboard-session authenticated by app.ts. Polling only reads saved quota
 // observations and request history, never provider endpoints or key material.
