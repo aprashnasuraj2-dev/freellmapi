@@ -268,7 +268,7 @@ function usableKeys(db: Db, platform: string): KeyRow[] {
   return db.prepare(`
     SELECT id, platform, encrypted_key, iv, auth_tag, proxy_encrypted, proxy_iv, proxy_auth_tag
       FROM api_keys
-     WHERE platform = ? AND enabled = 1 AND status != 'invalid'
+     WHERE platform = ? AND enabled = 1 AND activation_required = 0 AND status != 'invalid'
      ORDER BY CASE status WHEN 'healthy' THEN 0 ELSE 1 END, id
   `).all(platform) as KeyRow[];
 }
@@ -296,6 +296,9 @@ export async function runBuiltinModelDiscovery(db: Db, only?: string): Promise<B
       // Re-check after the network round-trip: a catalog sync may have landed
       // in between, and the catalog always wins.
       if (!isBuiltinDiscoveryEligible(db, platform)) continue;
+      const original = keys[0]!;
+      const current = usableKeys(db, platform).find(k => k.id === original.id);
+      if (!current || current.encrypted_key !== original.encrypted_key || current.iv !== original.iv || current.auth_tag !== original.auth_tag || current.proxy_encrypted !== original.proxy_encrypted || current.proxy_iv !== original.proxy_iv || current.proxy_auth_tag !== original.proxy_auth_tag) continue;
       const { accepted, nonChat, paid } = autoRegistrable(discovered, platform);
       result.nonChatSkipped += nonChat;
       result.paidSkipped += paid;
