@@ -17,6 +17,7 @@ import { ProxySettingsSection } from '@/components/keys/proxy-settings-section'
 import { BackupsSection } from '@/components/keys/backups-section'
 import { AnthropicSection } from '@/components/keys/anthropic-section'
 import { ProviderList } from '@/components/keys/provider-list'
+import { OfficialConnectionsSection } from '@/components/keys/official-connections-section'
 import { ProviderChecklistSection } from '@/components/keys/provider-checklist-section'
 import { KeylessNotice } from '@/components/keys/keyless-notice'
 import { PausedKeysBanner } from '@/components/paused-keys-banner'
@@ -138,6 +139,7 @@ export default function KeysPage() {
               <ProviderChecklistSection onAddKey={platform => openAddKey(platform as Platform)} />
               <KeylessNotice />
             </div>
+            <OfficialConnectionsSection onAddGemini={() => openAddKey('google')} />
             <ProviderList onAddKey={platform => openAddKey(platform ?? '')} />
           </>
         )}

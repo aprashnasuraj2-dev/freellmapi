@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { keysRouter } from './routes/keys.js';
 import { localOllamaRouter } from './routes/local-ollama.js';
+import { officialConnectionsRouter } from './routes/official-connections.js';
 import { clientProfilesRouter } from './routes/client-profiles.js';
 import { conversationsRouter } from './routes/conversations.js';
 import { logsRouter } from './routes/logs.js';
@@ -310,6 +311,7 @@ export function createApp(config?: Config) {
   });
 
   app.use('/api/keys/local-ollama', requireAuth, localOllamaRouter);
+  app.use('/api/keys/official-connections', requireAuth, officialConnectionsRouter);
   app.use('/api/keys', requireAuth, keysRouter);
   // Per-client key management (#411). Dashboard-session gated like the rest of
   // /api — the profile keys it mints authenticate only the /v1 inference
