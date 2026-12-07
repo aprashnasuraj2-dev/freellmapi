@@ -1,4 +1,4 @@
-import { isLocalOnly } from '../lib/local-only-policy.js';
+import { isRestrictedInference } from '../lib/local-only-policy.js';
 // Idempotency-Key support for non-streaming chat requests.
 //
 // Free-tier quota is a scarce asset: a client that times out and retries the
@@ -177,7 +177,7 @@ export function clearIdempotencyResult(keyHash: string): void {
 
 /** Normalize an Idempotency-Key header: trim, non-empty, ≤ 255 UTF-8 bytes. */
 export function normalizeIdempotencyKey(raw: string | string[] | undefined): string | null {
-  if (isLocalOnly()) return null;
+  if (isRestrictedInference()) return null;
   if (raw === undefined) return null;
   const value = Array.isArray(raw) ? raw[0] : raw;
   const trimmed = (value ?? '').trim();
