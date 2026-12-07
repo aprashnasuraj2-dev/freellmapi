@@ -228,9 +228,11 @@ describe('native Ollama dashboard integration', () => {
           const primary = registerCustomModels(db, base, 'no-key', 'Primary ' + suffix, undefined,
             [{ modelId: 'primary-' + suffix, displayName: null, supportsTools: toolStream,
               supportsVision: false, contextWindow: 4096 }]);
-          const name = 'fb-' + suffix;
+          // Profiles are limited to 20 characters; use a compact family ID.
+          const familyId = { 'chat-json': 'cj', 'responses-json': 'rj', 'messages-tool-sse': 'mt', 'chat-tool-sse': 'ct' }[family];
+          const name = 'fb-' + familyId + '-' + i;
           const profileResponse = await post('/api/profiles', { name, empty: true }, token);
-          expect(profileResponse.status, suffix).toBe(201);
+          expect(profileResponse.status, suffix + ': ' + (profileResponse.status !== 201 ? await profileResponse.clone().text() : '')).toBe(201);
           const profile = await profileResponse.json();
           db.prepare("UPDATE profiles SET routing_strategy = 'priority' WHERE id = ?").run(profile.id);
           const entry = db.prepare('INSERT INTO profile_models (profile_id, model_db_id, priority, enabled) VALUES (?, ?, ?, 1)');
