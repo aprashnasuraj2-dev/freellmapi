@@ -8,7 +8,7 @@ import { OPENROUTER_FREE_DAILY_POOL } from '../lib/quota-account-groups.js';
 import { OFFICIAL_PROVIDERS, officialProviderForKey, probeOfficialConnection, previewOfficialCatalog } from '../services/official-connections.js';
 
 export const officialConnectionsRouter = Router();
-interface KeyMetadata { id: number; platform: string; base_url: string | null; enabled: number; status: string }
+interface KeyMetadata { id: number; platform: string; base_url: string | null; enabled: number; status: string; activation_required: number }
 const pending = new Set<number>();
 const stageSchema = z.object({
   provider: z.enum(['gemini', 'deepseek', 'openai', 'groq', 'nvidia', 'openrouter']),
@@ -71,17 +71,17 @@ officialConnectionsRouter.post('/stage', (req, res) => {
   }
   const { encrypted, iv, authTag } = encrypt(key);
   const safeLabel = (label === undefined ? undefined : sanitizeLabel(label)) || OFFICIAL_PROVIDERS.find(p => p.id === provider)!.name;
-  const inserted = db.prepare("INSERT INTO api_keys (platform, base_url, label, encrypted_key, iv, auth_tag, enabled, status) VALUES (?, ?, ?, ?, ?, ?, 0, 'unknown')")
+  const inserted = db.prepare("INSERT INTO api_keys (platform, base_url, label, encrypted_key, iv, auth_tag, enabled, status, activation_required) VALUES (?, ?, ?, ?, ?, ?, 0, 'unknown', 1)")
     .run(target.platform, target.baseUrl, safeLabel, encrypted, iv, authTag);
   res.status(201).json({ keyId: Number(inserted.lastInsertRowid), provider, enabled: false, created: true });
 });
 
 officialConnectionsRouter.get('/', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const rows = getDb().prepare('SELECT id, platform, base_url, enabled, status FROM api_keys ORDER BY id').all() as KeyMetadata[];
+  const rows = getDb().prepare('SELECT id, platform, base_url, enabled, status, activation_required FROM api_keys ORDER BY id').all() as KeyMetadata[];
   const accounts = rows.flatMap(row => {
     const provider = officialProviderForKey(row.platform, row.base_url);
-    return provider ? [{ keyId: row.id, provider, enabled: row.enabled === 1, storedHealth: row.status,
+    return provider ? [{ keyId: row.id, provider, enabled: row.enabled === 1, storedHealth: row.status, activationRequired: row.activation_required === 1,
       authentication: 'api-key', inferencePermission: 'unverified', freeEligibility: 'unknown' }] : [];
   });
   res.json({ providers: OFFICIAL_PROVIDERS, accounts });
@@ -154,7 +154,8 @@ officialConnectionsRouter.post('/:id/catalog-preview', async (req, res) => {
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(id) || id < 1) {
     res.status(400).json({ error: { message: 'Invalid credential reference.' } }); return;
   }
-  const row = getDb().prepare('SELECT id, platform, base_url, enabled, status, encrypted_key, iv, auth_tag FROM api_keys WHERE id = ?').get(id) as
+  const db = getDb();
+  const row = db.prepare('SELECT id, platform, base_url, enabled, status, encrypted_key, iv, auth_tag FROM api_keys WHERE id = ?').get(id) as
     (KeyMetadata & { encrypted_key: string; iv: string; auth_tag: string }) | undefined;
   const provider = row && officialProviderForKey(row.platform, row.base_url);
   if (!row || !provider) {
@@ -175,7 +176,14 @@ officialConnectionsRouter.post('/:id/catalog-preview', async (req, res) => {
   res.once('close', onClose);
   try {
     const result = await previewOfficialCatalog(provider, secret, controller.signal);
-    if (!res.destroyed && !res.headersSent) res.json(result);
+    if (controller.signal.aborted || res.destroyed || res.headersSent) return;
+    const current = db.prepare('SELECT platform, base_url, encrypted_key, iv, auth_tag FROM api_keys WHERE id = ?').get(id) as
+      Pick<typeof row, 'platform' | 'base_url' | 'encrypted_key' | 'iv' | 'auth_tag'> | undefined;
+    if (getDb() !== db || !current || current.platform !== row.platform || current.base_url !== row.base_url
+      || current.encrypted_key !== row.encrypted_key || current.iv !== row.iv || current.auth_tag !== row.auth_tag) {
+      res.status(409).json({ error: { message: 'Credential changed during the check. Please check again.' } }); return;
+    }
+    res.json(result);
   } catch {
     if (!res.destroyed && !res.headersSent) res.status(502).json({ error: { message: 'Could not verify the provider catalog. No routes were changed.' } });
   } finally {
