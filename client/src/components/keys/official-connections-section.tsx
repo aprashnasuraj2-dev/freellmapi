@@ -29,6 +29,8 @@ interface Probe {
   visibleModelCount?: number
   keyLimitUsd?: number | null
   keyRemainingUsd?: number | null
+  freeModelDailyRequests?: { limit: number; used: number; remaining: number; observedFrom: string }
+  freeQuotaRecorded?: boolean
   balances?: { currency: string; total: string; granted: string; toppedUp: string }[]
 }
 
@@ -108,6 +110,10 @@ export function OfficialConnectionsSection({ onAddProvider }: { onAddProvider: (
                   <p>{results[account.keyId].status.replaceAll('_', ' ')} · {new Date(results[account.keyId].checkedAt).toLocaleTimeString()}</p>
                   {results[account.keyId].visibleModelCount !== undefined && <p>{results[account.keyId].visibleModelCount} catalog entries; inference unverified.</p>}
                   {results[account.keyId].keyRemainingUsd !== undefined && <p>Key budget remaining: {results[account.keyId].keyRemainingUsd === null ? 'Not specified' : 'USD ' + results[account.keyId].keyRemainingUsd}; not free allowance.</p>}
+                  {results[account.keyId].freeModelDailyRequests && <div className="rounded border p-2">
+                    <p>Provider-reported free requests: {results[account.keyId].freeModelDailyRequests!.remaining} / {results[account.keyId].freeModelDailyRequests!.limit} remaining ({results[account.keyId].freeModelDailyRequests!.used} used)</p>
+                    <p>Observed {new Date(results[account.keyId].freeModelDailyRequests!.observedFrom).toLocaleString()} · Daily reset at 00:00 UTC · {results[account.keyId].freeQuotaRecorded ? 'Saved as admission evidence' : 'Not saved; display only'}. Does not establish inference permission.</p>
+                  </div>}
                   {results[account.keyId].balances?.map((balance, index) =>
                     <p key={index}>{balance.currency} {balance.total} (granted {balance.granted}, topped up {balance.toppedUp})</p>)}
                 </div>}
