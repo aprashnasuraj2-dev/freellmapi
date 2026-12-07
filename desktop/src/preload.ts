@@ -123,3 +123,13 @@ window.addEventListener('DOMContentLoaded', () => {
     attributeFilter: ['class', 'lang', 'data-theme-choice'],
   });
 });
+
+// Narrow local-only UI bridge. Neither credentials nor arbitrary URLs cross IPC.
+contextBridge.exposeInMainWorld('__FREEAPI_CHATGPT_PLAN__', {
+  status: () => ipcRenderer.invoke('freeapi:chatgpt-status'),
+  connect: () => ipcRenderer.invoke('freeapi:chatgpt-connect'),
+  models: () => ipcRenderer.invoke('freeapi:chatgpt-models'),
+  run: (model: string, input: string) => ipcRenderer.invoke('freeapi:chatgpt-run', model, input),
+  cancel: () => ipcRenderer.invoke('freeapi:chatgpt-cancel'),
+  disconnect: () => ipcRenderer.invoke('freeapi:chatgpt-disconnect'),
+});
