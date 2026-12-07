@@ -136,6 +136,34 @@ describe('Keys API', () => {
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM api_keys').get()).toEqual({ n: 0 });
   });
 
+  it('rejects every embedded ASCII control including DEL without rejecting Unicode', async () => {
+    for (const code of [...Array.from({ length: 32 }, (_, i) => i), 127]) {
+      const response = await request(app, 'POST', '/api/keys/official-connections/stage', {
+        provider: 'groq', key: 'left' + String.fromCharCode(code) + 'right',
+      });
+      expect(response.status, 'control code ' + code).toBe(400);
+    }
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM api_keys').get()).toEqual({ n: 0 });
+    const accepted = await request(app, 'POST', '/api/keys/official-connections/stage', {
+      provider: 'groq', key: 'fixture-\u00e9-key',
+    });
+    expect(accepted.status).toBe(201);
+  });
+
+  it('collapses control runs in labels and uses a default for empty sanitized labels', async () => {
+    const label = 'Team' + String.fromCharCode(0, 31, 127) + '日本' + String.fromCharCode(9, 10) + 'API';
+    const first = await request(app, 'POST', '/api/keys/official-connections/stage', {
+      provider: 'groq', key: 'fixture-first', label,
+    });
+    expect(first.status).toBe(201);
+    expect(getDb().prepare('SELECT label FROM api_keys WHERE id = ?').get(first.body.keyId)).toEqual({ label: 'Team 日本 API' });
+    const second = await request(app, 'POST', '/api/keys/official-connections/stage', {
+      provider: 'groq', key: 'fixture-second', label: String.fromCharCode(0, 127),
+    });
+    expect(second.status).toBe(201);
+    expect(getDb().prepare('SELECT label FROM api_keys WHERE id = ?').get(second.body.keyId)).toEqual({ label: 'Groq' });
+  });
+
   it('GET /api/keys returns the created key', async () => {
     // First create a key
     await request(app, 'POST', '/api/keys', {
