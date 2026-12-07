@@ -997,6 +997,56 @@ describe('runFallbackLoop: a provider-level failure skips the whole platform (#7
 describe('runFallbackLoop: client disconnect + attempt log', () => {
   const retryable = () => Object.assign(new Error('429 Too Many Requests'), { status: 429 });
 
+  it('does not route or dispatch when preparation already lost the client', async () => {
+    const route = vi.fn(() => fakeRoute());
+    const dispatch = vi.fn(async () => 'done' as const);
+    const onExhausted = vi.fn();
+    await runFallbackLoop(hooksSkeleton({ clientGone: () => true, route, dispatch, onExhausted }));
+    expect(route).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(onExhausted).not.toHaveBeenCalled();
+  });
+
+  it('releases an admitted route without charging free quota when the client disappears during selection', async () => {
+    let gone = false;
+    const release = vi.fn();
+    const selected = fakeRoute({ platform: 'openrouter', modelId: 'fixture/cancel-before-dispatch:free', release });
+    const dispatch = vi.fn(async () => 'done' as const);
+    const onExhausted = vi.fn();
+    await runFallbackLoop(hooksSkeleton({
+      clientGone: () => gone,
+      route: () => { gone = true; return selected; },
+      dispatch, onExhausted,
+    }));
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(onExhausted).not.toHaveBeenCalled();
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM rate_limit_usage WHERE key_id = ?').get(selected.keyId)).toEqual({ n: 0 });
+  });
+
+  it('does not render a route-selection error after the client disappears', async () => {
+    let gone = false;
+    const onRoutingExhausted = vi.fn();
+    const dispatch = vi.fn(async () => 'done' as const);
+    await runFallbackLoop(hooksSkeleton({
+      clientGone: () => gone,
+      route: () => { gone = true; throw new Error('no eligible routes'); },
+      dispatch, onRoutingExhausted,
+    }));
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(onRoutingExhausted).not.toHaveBeenCalled();
+  });
+
+  it('does not render exhaustion when the final attempt loses the client', async () => {
+    let gone = false;
+    const onExhausted = vi.fn();
+    await runFallbackLoop(hooksSkeleton({
+      maxRetries: 1, clientGone: () => gone, onExhausted,
+      dispatch: async () => { gone = true; throw retryable(); },
+    }));
+    expect(onExhausted).not.toHaveBeenCalled();
+  });
+
   it('stops starting retries once the client is gone, without rendering exhaustion', async () => {
     const onExhausted = vi.fn();
     let gone = false;
