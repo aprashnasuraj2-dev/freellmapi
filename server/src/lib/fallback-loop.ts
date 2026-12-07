@@ -1839,7 +1839,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     // Client disconnect: nobody is waiting for this chain anymore, so stop
     // burning provider quota on retries. Nothing to render — the socket is
     // gone — so return without calling any exhaustion hook.
-    if (attempt > 0 && hooks.clientGone?.()) {
+    if (hooks.clientGone?.()) {
       console.log(`[FallbackLoop] client disconnected — stopping failover after ${attempts.length} failed attempt(s)`);
       return;
     }
@@ -1854,6 +1854,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     try {
       route = hooks.route(attempt);
     } catch (routeErr) {
+      if (hooks.clientGone?.()) return;
       if (gatewayTotalExpired()) { onExhausted(totalExhaustion(), { attempts, timedOut: true }); return; }
       // With no candidate to supply an endpoint-specific allowance, retain
       // the original timeout diagnosis when the base budget is already spent.
@@ -1916,6 +1917,9 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     // still have time even after the base budget has expired. Recompute from
     // the base for every candidate so its allowance cannot leak to a faster
     // endpoint later in the ladder. The clock still starts at loop entry.
+    // Preparation can already have lost the client; a selected route owns a
+    // reservation, so this check must stay inside the releasing finally.
+    if (hooks.clientGone?.()) return;
     if (gatewayTotalExpired()) { onExhausted(totalExhaustion(), { attempts, timedOut: true }); return; }
     const budgetMs = !strictDeadline && attempt > 1
       ? getEndpointTimeBudgetMs(baseBudgetMs, route.platform, route.endpointScope)
@@ -2033,6 +2037,8 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       },
       activity: settleSilentCap,
     } : undefined;
+    if (hooks.clientGone?.()) return;
+    if (gatewayTotalExpired()) { onExhausted(totalExhaustion(), { attempts, timedOut: true }); return; }
     let outcome: DispatchOutcome;
     try {
       // #590 (per-key proxy): if THIS key carries its own proxy URL, route the
@@ -2216,6 +2222,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     }
   }
 
+  if (hooks.clientGone?.()) return;
   if (gatewayTotalExpired()) { onExhausted(totalExhaustion(), { attempts, timedOut: true }); return; }
   if (strictDeadline && elapsedBudgetMs() >= baseBudgetMs) {
     onExhausted(deadlineExhaustion(baseBudgetMs), { attempts, timedOut: true });
