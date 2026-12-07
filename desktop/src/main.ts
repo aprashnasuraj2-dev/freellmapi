@@ -187,6 +187,7 @@ if (!app.requestSingleInstanceLock()) {
   // 0.0.0.0). Enabling shows a one-time warning: the API becomes reachable by
   // anything that can route to this machine, guarded only by the unified key.
   async function toggleLanAccess(): Promise<void> {
+    if (desktopChannel.experimental) return;
     const current = loadConfig().lanAccess ?? false;
     const enabling = !current;
     if (enabling) {
@@ -291,6 +292,7 @@ if (!app.requestSingleInstanceLock()) {
     // dashboard's version row — no manifest lookup, and it cannot disagree with
     // the app the user actually launched (#703).
     process.env.FREEAPI_VERSION = app.getVersion();
+    if (desktopChannel.experimental) process.env.FREELLMAPI_UPDATE_CHECK = 'off';
 
     initUpdater({
       disabled: desktopChannel.experimental,
@@ -329,7 +331,7 @@ if (!app.requestSingleInstanceLock()) {
           port,
           sessionToken,
           () => locale,
-          () => loadConfig().lanAccess ?? false,
+          () => !desktopChannel.experimental && (loadConfig().lanAccess ?? false),
           toggleLanAccess,
           () => loadConfig().showInDock ?? true,
           toggleShowInDock,
@@ -339,7 +341,7 @@ if (!app.requestSingleInstanceLock()) {
       } catch (err) {
         console.warn('[desktop] could not create the tray icon:', err);
       }
-      console.log(`[desktop] FreeLLMAPI running on http://${host}:${port}${cfg.lanAccess ? ' (LAN access enabled)' : ''}`);
+      console.log(`[desktop] FreeLLMAPI running on http://${host}:${port}${host === '0.0.0.0' ? ' (LAN access enabled)' : ''}`);
       // A tray that macOS refuses to draw still constructs cleanly, so the only
       // way to notice is to look at where the item landed (#807).
       if (tray && process.platform === 'darwin') {
