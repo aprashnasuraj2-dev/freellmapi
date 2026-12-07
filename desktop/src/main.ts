@@ -292,7 +292,12 @@ if (!app.requestSingleInstanceLock()) {
     // dashboard's version row — no manifest lookup, and it cannot disagree with
     // the app the user actually launched (#703).
     process.env.FREEAPI_VERSION = app.getVersion();
-    if (desktopChannel.experimental) process.env.FREELLMAPI_UPDATE_CHECK = 'off';
+    if (desktopChannel.experimental) {
+      process.env.FREELLMAPI_UPDATE_CHECK = 'off';
+      // Experimental installers start conservatively. The operator can opt
+      // into per-request spending consent, but never an implicit legacy mode.
+      if (process.env.FREELLMAPI_COST_POLICY !== 'consent') process.env.FREELLMAPI_COST_POLICY = 'free-only';
+    }
 
     initUpdater({
       disabled: desktopChannel.experimental,
