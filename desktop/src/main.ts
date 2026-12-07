@@ -10,6 +10,7 @@ import { shouldOpenDashboardOnLaunch } from './tray-platform.js';
 import { registerAgentSetup } from './agent-setup.js';
 import { getDashboardWindow, openDashboard } from './window.js';
 import { installChatGPTPlan } from './chatgpt-plan.js';
+import { desktopChannel } from './build-channel.js';
 import { todayStats, hourlyRequests, successRateToday } from './stats.js';
 import { normalizeLocale, nativeStrings, type NativeLocale } from './i18n.js';
 import { installGpuRecovery } from './gpu-recovery-host.js';
@@ -17,13 +18,14 @@ import { initUpdater, getUpdateState, checkForUpdates, downloadUpdate, installUp
 import { gatewayBaseUrl, parseBaseUrlKind } from './base-urls.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_PORT = 31415;
+const DEFAULT_PORT = desktopChannel.defaultPort;
 
 // Lean posture: one instance, menu-bar only. GPU stays ON — vibrancy
 // (the popover/dashboard glass) needs GPU compositing; with hardware
 // acceleration disabled, transparent windows render an opaque white.
-app.setName('FreeLLMAPI');
-app.setPath('userData', path.join(app.getPath('appData'), 'FreeLLMAPI'));
+app.setName(desktopChannel.name);
+app.setPath('userData', path.join(app.getPath('appData'), desktopChannel.dataDirectory));
+if (process.platform === 'win32' && desktopChannel.experimental) app.setAppUserModelId(desktopChannel.appId);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -282,7 +284,7 @@ if (!app.requestSingleInstanceLock()) {
     // devices can reach it (#442, #418). Off by default — 127.0.0.1 keeps the
     // API local-only. The bind host is fixed at listen() time, so the tray
     // toggle persists the flag and relaunches.
-    const host = cfg.lanAccess ? '0.0.0.0' : '127.0.0.1';
+    const host = !desktopChannel.experimental && cfg.lanAccess ? '0.0.0.0' : '127.0.0.1';
 
     // The bundled server runs in THIS process, so handing it the shell's own
     // version is both the cheapest and the most authoritative answer for the
@@ -291,6 +293,7 @@ if (!app.requestSingleInstanceLock()) {
     process.env.FREEAPI_VERSION = app.getVersion();
 
     initUpdater({
+      disabled: desktopChannel.experimental,
       autoCheckEnabled: () => {
         try { return isAutoUpdateCheckEnabled(); } catch { return false; }
       },
@@ -313,7 +316,7 @@ if (!app.requestSingleInstanceLock()) {
         dbPath,
         clientDist,
         host,
-        preferredPort: cfg.port ?? DEFAULT_PORT,
+        preferredPort: desktopChannel.experimental && cfg.port === 31415 ? DEFAULT_PORT : cfg.port ?? DEFAULT_PORT,
       });
       resolvedPort = port;
       saveConfig({ ...cfg, port });
