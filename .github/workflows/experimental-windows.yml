@@ -26,11 +26,23 @@ jobs:
           $installer = Get-ChildItem desktop/dist-experimental/freellm-suraj-Setup-*.exe
           $portable = Get-ChildItem desktop/dist-experimental/freellm-suraj-*-x64.zip
           if (!$installer -or !$portable) { throw 'Experimental artifacts missing' }
-          Get-FileHash $installer.FullName, $portable.FullName -Algorithm SHA256
+          if (@($installer).Count -ne 1 -or @($portable).Count -ne 1) { throw 'Ambiguous artifact set' }
+          $hashes = Get-FileHash $installer.FullName, $portable.FullName -Algorithm SHA256
+          $manifest = [ordered]@{
+            product = 'freellm-suraj'
+            version = '1.0.0-experimental.1'
+            sourceCommit = (git rev-parse HEAD)
+            target = 'windows-x64'
+            releaseChannel = 'experimental'
+            artifacts = @($hashes | ForEach-Object { @{ file = (Split-Path $_.Path -Leaf); sha256 = $_.Hash.ToLowerInvariant() } })
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content desktop/dist-experimental/release-manifest.json -Encoding utf8
+          $hashes
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: freellm-suraj-v1-windows
           path: |
             desktop/dist-experimental/freellm-suraj-Setup-*.exe
             desktop/dist-experimental/freellm-suraj-*-x64.zip
+            desktop/dist-experimental/release-manifest.json
           if-no-files-found: error
