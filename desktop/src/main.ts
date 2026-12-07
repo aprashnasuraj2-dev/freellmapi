@@ -11,6 +11,7 @@ import { registerAgentSetup } from './agent-setup.js';
 import { getDashboardWindow, openDashboard } from './window.js';
 import { installChatGPTPlan } from './chatgpt-plan.js';
 import { desktopChannel } from './build-channel.js';
+import { installExperimentalSession } from './experimental-session.js';
 import { todayStats, hourlyRequests, successRateToday } from './stats.js';
 import { normalizeLocale, nativeStrings, type NativeLocale } from './i18n.js';
 import { installGpuRecovery } from './gpu-recovery-host.js';
@@ -40,6 +41,7 @@ if (!app.requestSingleInstanceLock()) {
 
   let resolvedPort = DEFAULT_PORT;
   installChatGPTPlan(getDashboardWindow, () => resolvedPort);
+  installExperimentalSession(getDashboardWindow, () => resolvedPort);
   let sessionToken = '';
   // The dashboard owns the theme (its Settings dialog); the popover and the
   // window vibrancy follow. The persisted choice may be 'system', in which
