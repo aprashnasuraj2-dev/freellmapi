@@ -185,6 +185,36 @@ export async function inspectLocalOllamaModel(id: string, digest: string, signal
   return exactModel(localOllamaPort(), id, digest, AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]));
 }
 
+/** Optional cold-start recovery inside an existing managed inference lease.
+ * Do not pull models, change tags, enlarge context automatically, or warm an
+ * unrelated model. The daemon controls residency and may still evict it.
+ */
+export async function ensureLocalOllamaReady(id: string, digest: string, requiredTokens: number, signal?: AbortSignal) {
+  const port = localOllamaPort();
+  const model = await inspectLocalOllamaModel(id, digest, signal);
+  if (model.state === 'resident' || process.env.LOCAL_OLLAMA_AUTO_WARM !== '1') return model;
+  const slot = localOllamaSlot(port);
+  if (slot?.kind !== 'inference' || slot.tag !== id || model.state !== 'cold') return model;
+  const raw = process.env.LOCAL_OLLAMA_AUTO_WARM_CONTEXT ?? '4096';
+  const numCtx = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(numCtx) || numCtx < 512 || numCtx > 131072
+    || model.modelWindow === undefined || numCtx > model.modelWindow || numCtx < requiredTokens) {
+    throw new LocalOllamaError(413, 'local_context_exceeded', 'Configured local warm-up context is insufficient or unverified.');
+  }
+  const deadline = AbortSignal.any([AbortSignal.timeout(120_000), ...(signal ? [signal] : [])]);
+  const loaded = await requestJson(port, '/api/generate', deadline, {
+    model: id, stream: false, keep_alive: 3600, options: { num_ctx: numCtx },
+  });
+  if (loaded.done !== true || localOllamaSlot(port) !== slot) {
+    throw new LocalOllamaError(503, 'local_not_ready', 'Local model load did not complete under its inference lease.');
+  }
+  const after = await exactModel(port, id, digest, deadline);
+  if (localOllamaSlot(port) !== slot || after.state !== 'resident' || after.contextWindow === undefined || after.contextWindow < requiredTokens) {
+    throw new LocalOllamaError(503, 'local_not_ready', 'Local model residency or context could not be confirmed after loading.');
+  }
+  return after;
+}
+
 /** Explicit opt-in, a fixed harmless probe, never a user prompt. Check the
  * tag/digest before and after; resident state alone is not an inference pass. */
 export async function warmLocalOllama(id: string, digest: string, keepAliveSeconds: number, numCtx?: number, signal?: AbortSignal) {
@@ -209,7 +239,14 @@ export async function warmLocalOllama(id: string, digest: string, keepAliveSecon
     if (after.runtimeContextWindow === undefined) {
       throw new LocalOllamaError(502, 'local_probe_failed', 'Generation completed but active context could not be verified.');
     }
-    return { ...after, state: 'resident' as const, generatedTokens: count, loadDurationNs: positiveInt(result.load_duration), requestedContext: numCtx };
+    const evalDurationNs = positiveInt(result.eval_duration);
+    const promptTokens = positiveInt(result.prompt_eval_count);
+    const promptDurationNs = positiveInt(result.prompt_eval_duration);
+    return { ...after, state: 'resident' as const, generatedTokens: count, loadDurationNs: positiveInt(result.load_duration),
+      totalDurationNs: positiveInt(result.total_duration), evalDurationNs, promptTokens, promptDurationNs,
+      generationTokensPerSecond: evalDurationNs ? count * 1e9 / evalDurationNs : undefined,
+      promptTokensPerSecond: promptTokens && promptDurationNs ? promptTokens * 1e9 / promptDurationNs : undefined,
+      requestedContext: numCtx };
   } finally {
     release();
   }
