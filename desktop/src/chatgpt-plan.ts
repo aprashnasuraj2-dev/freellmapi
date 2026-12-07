@@ -28,7 +28,9 @@ interface DevKit { createChatGPT(config: {
 const maxInput = 32_000;
 const maxOutput = 512_000;
 
-export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPort: () => number): void {
+export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPort: () => number,
+  loadSdk: (entry: string) => Promise<DevKit> = async entry => await import(pathToFileURL(entry).href) as DevKit,
+): void {
   // Explicit developer opt-in. Do not download or execute packages selected by
   // a renderer, remote user, or API caller. The path must be operator-controlled.
   const entry = process.env.FREELLMAPI_SIWC_DEVKIT_ENTRY;
@@ -41,7 +43,7 @@ export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPor
   const runtime = () => {
     if (!available()) throw new Error('ChatGPT plan integration is not configured with protected local storage.');
     if (!runtimePromise) runtimePromise = (async () => {
-      const sdk = await import(pathToFileURL(entry!).href) as DevKit;
+      const sdk = await loadSdk(entry!);
       return sdk.createChatGPT({
         appName: 'FreeLLMAPI', appId: 'freellmapi-local-playground', redirectPort: 0, sendHostId: true,
         storageDir: path.join(app.getPath('userData'), 'chatgpt-plan'),
