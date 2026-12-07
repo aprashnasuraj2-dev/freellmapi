@@ -1,4 +1,4 @@
-import { withGatewayDeadlineSignal } from '../lib/gateway-deadline.js';
+import { withGatewayDeadlineSignal, gatewayTotalExpired, throwIfGatewayTotalExpired } from '../lib/gateway-deadline.js';
 import { isLocalOnly } from '../lib/local-only-policy.js';
 import crypto from 'crypto';
 import { Router } from 'express';
@@ -1674,7 +1674,7 @@ export async function handleResponses(req: Request, res: Response): Promise<void
               error: safe,
             });
             logRequest(route.platform, route.modelId, route.keyId, 'error', estimatedInputTokens, 0, Date.now() - start, safe, ttfbMs, null, null, 'http', failureAttributionFor(streamErr));
-            try { sse('response.failed', { response: { id: responseId, object: 'response', status: 'failed', error: { message: `Provider error (${route.displayName}): stream interrupted`, type: 'stream_error' } } }); } catch { /* socket gone */ }
+            try { sse('response.failed', { response: { id: responseId, object: 'response', status: 'failed', error: { message: gatewayTotalExpired() ? 'Gateway total request deadline exceeded.' : `Provider error (${route.displayName}): stream interrupted`, type: 'stream_error', ...(gatewayTotalExpired() ? { code: 'gateway_total_deadline_exceeded' } : {}) } } }); } catch { /* socket gone */ }
             try { if (!res.writableEnded) res.end(); } catch { /* socket gone */ }
             return 'committed';
           }
@@ -1690,6 +1690,7 @@ export async function handleResponses(req: Request, res: Response): Promise<void
         quotaContextForRoute(route, 'responses'),
       );
 
+      throwIfGatewayTotalExpired();
       const msg = result.choices[0]?.message;
       let text = contentToString(msg?.content ?? '');
       let toolCalls = (msg?.tool_calls ?? []).map((tc) => ({

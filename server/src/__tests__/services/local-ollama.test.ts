@@ -22,6 +22,8 @@ let primaryCalls: Map<string, number>;
 let primarySuccess = false;
 let proxyCalls = 0;
 let holdNextChat = false;
+let holdStreamAfterFirst = false;
+let runtimeContext = 4096;
 let onChatStarted: (() => void) | undefined;
 let lastChatAuthorization: string | undefined;
 let generationBody: Record<string, unknown>;
@@ -37,6 +39,8 @@ beforeEach(async () => {
   primarySuccess = false;
   proxyCalls = 0;
   holdNextChat = false;
+  holdStreamAfterFirst = false;
+  runtimeContext = 4096;
   onChatStarted = undefined;
   lastChatAuthorization = undefined;
   generationBody = {};
@@ -58,7 +62,7 @@ beforeEach(async () => {
     if (req.url === '/api/tags') {
       reply({ models: [{ ...LOCAL, digest: currentDigest }, { model: 'qwen:cloud', digest: DIGEST, size: 100 }, { model: 'remote-tag', digest: DIGEST, size: 100, remote_host: 'https://example.invalid' }, { model: 'unknown', size: 200 }] });
     } else if (req.url === '/api/ps') {
-      reply({ models: resident ? [{ ...LOCAL, digest: currentDigest, context_length: 4096, size_vram: 200 }] : [] });
+      reply({ models: resident ? [{ ...LOCAL, digest: currentDigest, context_length: runtimeContext, size_vram: 200 }] : [] });
     } else if (req.url === '/api/show' && body.model === TAG) {
       reply({ details: { format: 'gguf' }, capabilities: ['completion', 'tools'], model_info: { 'general.architecture': 'qwen3', 'qwen3.context_length': 32768 } });
     } else if (req.url?.startsWith('/primary/') && req.url.endsWith('/v1/chat/completions')) {
@@ -79,6 +83,24 @@ beforeEach(async () => {
         holdNextChat = false;
         onChatStarted?.();
         return; // client cancellation closes this deliberately stalled response
+      }
+      if (body.stream) {
+        res.setHeader('Content-Type', 'text/event-stream');
+        const frame = (delta: unknown, finish: string | null) => res.write('data: ' + JSON.stringify({
+          id: 'local-stream-fixture', object: 'chat.completion.chunk', created: 1, model: TAG,
+          choices: [{ index: 0, delta, finish_reason: finish }],
+        }) + '\n\n');
+        if (Array.isArray(body.tools) && body.tools.length) {
+          frame({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_fixture', type: 'function', function: { name: 'get_status', arguments: '{"id":' } }] }, null);
+          frame({ tool_calls: [{ index: 0, function: { arguments: '1}' } }] }, null);
+          frame({}, 'tool_calls');
+        } else {
+          frame({ role: 'assistant', content: 'Local stream answer.' }, null);
+          if (holdStreamAfterFirst) return;
+          frame({}, 'stop');
+        }
+        res.end('data: [DONE]\n\n');
+        return;
       }
       reply({ id: 'local-fixture', object: 'chat.completion', created: 1, model: TAG,
         choices: [{ index: 0, message: { role: 'assistant', content: 'Local fixture answer.' }, finish_reason: 'stop' }],
@@ -278,6 +300,91 @@ describe('native Ollama dashboard integration', () => {
       const recovered = await post('/v1/chat/completions', body, auth, strict);
       expect(recovered.status, await recovered.clone().text()).toBe(200);
       expect(chatCount).toBe(2);
+    });
+  }, 15_000);
+
+  it('preserves fragmented streamed function arguments and terminal tool-call framing', async () => {
+    await withDashboard(async (post, token) => {
+      resident = true;
+      expect((await post('register', { models: [{ id: TAG, digest: DIGEST }] }, token)).status).toBe(201);
+      const response = await post('/v1/chat/completions', {
+        model: TAG, stream: true, max_tokens: 128,
+        messages: [{ role: 'user', content: 'Call get_status for id 1.' }],
+        tools: [{ type: 'function', function: { name: 'get_status', parameters: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] } } }],
+      }, getUnifiedApiKey(), { 'X-FreeLLM-Routing-Policy': 'local-only' });
+      expect(response.status).toBe(200);
+      const sse = await response.text();
+      expect(sse).toContain('data: [DONE]');
+      const frames = sse.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+      const choices = frames.flatMap(frame => frame.choices ?? []);
+      const calls = choices.flatMap(choice => choice.delta?.tool_calls ?? []);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].function.name).toBe('get_status');
+      expect(JSON.parse(calls[0].function.arguments)).toEqual({ id: 1 });
+      expect(choices.filter(choice => choice.finish_reason).map(choice => choice.finish_reason)).toEqual(['tool_calls']);
+      expect(chatCount).toBe(1);
+      expect(lastChatAuthorization).toBeUndefined();
+      expect(proxyCalls).toBe(0);
+    });
+  });
+
+  it('revalidates reduced runtime allocation before dispatch rather than trusting stored context', async () => {
+    await withDashboard(async (post, token) => {
+      resident = true;
+      expect((await post('register', { models: [{ id: TAG, digest: DIGEST }] }, token)).status).toBe(201);
+      runtimeContext = 64;
+      const response = await post('/v1/chat/completions', {
+        model: TAG, max_tokens: 256, messages: [{ role: 'user', content: 'Context check.' }],
+      }, getUnifiedApiKey(), { 'X-FreeLLM-Routing-Policy': 'local-only' });
+      expect(response.status).not.toBe(200);
+      expect(chatCount).toBe(0);
+      expect(primaryCalls.size + proxyCalls).toBe(0);
+    });
+  });
+
+  it('aborts a stalled local request at the total deadline and releases its slot', async () => {
+    await withDashboard(async (post, token) => {
+      resident = true;
+      expect((await post('register', { models: [{ id: TAG, digest: DIGEST }] }, token)).status).toBe(201);
+      vi.stubEnv('GATEWAY_TOTAL_DEADLINE_MS', '1500');
+      const auth = getUnifiedApiKey();
+      const strict = { 'X-FreeLLM-Routing-Policy': 'local-only' };
+      const body = { model: TAG, max_tokens: 64, messages: [{ role: 'user', content: 'Deadline fixture.' }] };
+      holdNextChat = true;
+      const response = await post('/v1/chat/completions', body, auth, strict, AbortSignal.timeout(8000));
+      expect(response.status, await response.clone().text()).toBe(504);
+      expect((await response.json()).error.code).toBe('gateway_total_deadline_exceeded');
+      expect(chatCount).toBe(1);
+      const addr = fixture.address();
+      if (!addr || typeof addr === 'string') throw new Error('missing fixture port');
+      await vi.waitFor(() => expect(localOllamaSlot(addr.port)).toBeUndefined(), { timeout: 2000, interval: 20 });
+      vi.stubEnv('GATEWAY_TOTAL_DEADLINE_MS', '0');
+      const recovered = await post('/v1/chat/completions', body, auth, strict);
+      expect(recovered.status, await recovered.clone().text()).toBe(200);
+      expect(chatCount).toBe(2);
+    });
+  }, 15_000);
+
+  it('reports a total deadline after streamed content without replay or success framing', async () => {
+    await withDashboard(async (post, token) => {
+      resident = true;
+      expect((await post('register', { models: [{ id: TAG, digest: DIGEST }] }, token)).status).toBe(201);
+      vi.stubEnv('GATEWAY_TOTAL_DEADLINE_MS', '1500');
+      holdStreamAfterFirst = true;
+      const response = await post('/v1/chat/completions', {
+        model: TAG, stream: true, max_tokens: 64,
+        messages: [{ role: 'user', content: 'Stream deadline fixture.' }],
+      }, getUnifiedApiKey(), { 'X-FreeLLM-Routing-Policy': 'local-only' }, AbortSignal.timeout(8000));
+      expect(response.status).toBe(200);
+      const sse = await response.text();
+      expect(sse).toContain('Local stream answer.');
+      expect(sse).toContain('gateway_total_deadline_exceeded');
+      expect(sse).not.toContain('"finish_reason":"stop"');
+      expect(chatCount).toBe(1);
+      expect(primaryCalls.size + proxyCalls).toBe(0);
+      const addr = fixture.address();
+      if (!addr || typeof addr === 'string') throw new Error('missing fixture port');
+      await vi.waitFor(() => expect(localOllamaSlot(addr.port)).toBeUndefined(), { timeout: 2000, interval: 20 });
     });
   }, 15_000);
 

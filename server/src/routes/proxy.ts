@@ -1,4 +1,4 @@
-import { withGatewayDeadlineSignal } from '../lib/gateway-deadline.js';
+import { withGatewayDeadlineSignal, gatewayTotalExpired, throwIfGatewayTotalExpired } from '../lib/gateway-deadline.js';
 import { isLocalOnly } from '../lib/local-only-policy.js';
 import { listSpecialists, serveSpecialist } from '../services/specialist-text.js';
 import crypto from 'crypto';
@@ -1842,7 +1842,7 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
           // try the next provider on the same open SSE stream (#2217).
           if (headerSent) {
             console.error(`[Proxy] Mid-stream legacy completion error from ${route.displayName}:`, streamErr.message);
-            const payload = { error: { message: `Provider error (${route.displayName}): stream interrupted`, type: 'stream_error' } };
+            const payload = { error: { message: gatewayTotalExpired() ? 'Gateway total request deadline exceeded.' : `Provider error (${route.displayName}): stream interrupted`, type: 'stream_error', ...(gatewayTotalExpired() ? { code: 'gateway_total_deadline_exceeded' } : {}) } };
             writeOpenAiSseError(res, payload);
             traceRouteEvent('Proxy', {
               event: 'fail',
@@ -1868,6 +1868,7 @@ proxyRouter.post('/completions', async (req: Request, res: Response) => {
         quotaContextForRoute(route, 'chat/completions'),
       );
 
+      throwIfGatewayTotalExpired();
       const text = completionTextFromChat(result);
       if (!text) {
         // finish_reason 'length' = output budget consumed by hidden reasoning
@@ -3284,7 +3285,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
             // Mid-stream error after real payload reached the client — finish
             // the SSE response honestly instead of leaving the client hanging.
             console.error(`[Proxy] Mid-stream error from ${route.displayName}:`, streamErr.message);
-            const payload = { error: { message: `Provider error (${route.displayName}): stream interrupted`, type: 'stream_error' } };
+            const payload = { error: { message: gatewayTotalExpired() ? 'Gateway total request deadline exceeded.' : `Provider error (${route.displayName}): stream interrupted`, type: 'stream_error', ...(gatewayTotalExpired() ? { code: 'gateway_total_deadline_exceeded' } : {}) } };
             writeOpenAiSseError(res, payload);
             traceRouteEvent('Proxy', {
               event: 'fail',
@@ -3311,6 +3312,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
           quotaContextForRoute(route, 'chat/completions'),
         );
 
+        throwIfGatewayTotalExpired();
         // Raw upstream-reported model, captured BEFORE the contract overwrite
         // below destroys it — the only evidence when a provider silently
         // serves a different model than requested (#534). The OpenAI-compat,

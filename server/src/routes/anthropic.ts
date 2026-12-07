@@ -1,4 +1,4 @@
-import { withGatewayDeadlineSignal } from '../lib/gateway-deadline.js';
+import { withGatewayDeadlineSignal, gatewayTotalExpired, throwIfGatewayTotalExpired } from '../lib/gateway-deadline.js';
 import crypto from 'crypto';
 import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
@@ -955,6 +955,7 @@ export async function handleMessages(req: Request, res: Response): Promise<void>
       }
 
       const result = await route.provider.chatCompletion(route.apiKey, messages, route.modelId, routeOptions);
+      throwIfGatewayTotalExpired();
       const respMsg = result.choices?.[0]?.message;
       const respText = contentToString(respMsg?.content ?? '');
       let respToolCalls = respMsg?.tool_calls ?? [];
@@ -1463,7 +1464,7 @@ async function streamCompletion(
     if (messageStarted) {
       // Real payload already reached the client — finish the SSE response
       // honestly instead of leaving Claude Code hanging, and stop the retry loop.
-      writeSse(res, 'error', { type: 'error', error: { type: 'api_error', message: `Provider error (${route.displayName}): stream interrupted` } });
+      writeSse(res, 'error', { type: 'error', error: { type: 'api_error', message: gatewayTotalExpired() ? 'Gateway total request deadline exceeded.' : `Provider error (${route.displayName}): stream interrupted` } });
       try { res.end(); } catch { /* socket gone */ }
       logRequest(route.platform, route.modelId, route.keyId, 'error', ctx.estimatedInputTokens, outputChars, Date.now() - ctx.start, sanitizeProviderErrorMessage(err.message), null, ctx.pinnedModelId, null, 'http', failureAttributionFor(err));
       throw new StreamAlreadyStarted();
