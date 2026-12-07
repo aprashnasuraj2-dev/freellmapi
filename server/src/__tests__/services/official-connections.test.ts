@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { officialProviderForKey, probeOfficialConnection, parseOpenRouterPriceCatalog, previewOpenRouterCatalog } from '../../services/official-connections.js';
+import { officialProviderForKey, probeOfficialConnection, parseOpenRouterPriceCatalog, previewOpenRouterCatalog, parseVisibleCatalog, previewOfficialCatalog } from '../../services/official-connections.js';
 
 const secret = 'fixture-secret-not-a-real-key';
 const mock = (response: Response, google: boolean = true) => ({
@@ -126,5 +126,49 @@ describe('OpenRouter catalog pricing preview', () => {
     request.mockClear();
     await expect(previewOpenRouterCatalog(secret, controller.signal, request)).rejects.toThrow();
     expect(request).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('official visible model previews', () => {
+  it.each(['openai', 'groq', 'nvidia', 'deepseek'] as const)('keeps %s visibility distinct from price and capability', async provider => {
+    const request = vi.fn(async () => Response.json({ data: [
+      { id: 'provider/model', pricing: { prompt: '0', completion: '0' }, supports_tools: true },
+      { id: 'provider/' + secret }, { id: 'bad model id' },
+    ], has_more: true }));
+    const result = await previewOfficialCatalog(provider, secret, undefined, request);
+    expect(request).toHaveBeenCalledWith(provider, secret, expect.any(AbortSignal));
+    expect(result).toMatchObject({ provider, truncated: true, inferencePermission: 'unverified', freeEligibility: 'unknown',
+      models: [{ id: 'provider/model', pricing: 'unknown', advertisedTools: false }] });
+    expect(result.models).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain(secret);
+  });
+
+  it('preserves exact Gemini resource names, output limits and pagination uncertainty', () => {
+    const result = parseVisibleCatalog('gemini', { models: [
+      { name: 'models/gemini-test', inputTokenLimit: 100000, outputTokenLimit: 4096 },
+      { name: 'models/duplicate', outputTokenLimit: 20 },
+      { name: 'models/duplicate', outputTokenLimit: 40 },
+      { name: 'invalid' },
+    ], nextPageToken: 'opaque-token' });
+    expect(result.truncated).toBe(true);
+    expect(result.models).toEqual([
+      { id: 'models/duplicate', pricing: 'unknown', advertisedTools: false },
+      { id: 'models/gemini-test', pricing: 'unknown', advertisedTools: false, maxOutputTokens: 4096 },
+    ]);
+    expect(result.models[1]?.contextWindow).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain('opaque-token');
+  });
+
+  it('bounds entries and fails closed on bad envelopes, redirects and cancellation', async () => {
+    expect(parseVisibleCatalog('groq', { data: Array.from({ length: 1001 }, (_, i) => ({ id: 'm' + i })) })).toMatchObject({ truncated: true });
+    expect(() => parseVisibleCatalog('groq', { error: secret })).toThrow('Catalog is not a model list');
+    const redirect = vi.fn(async () => new Response(secret, { status: 302 }));
+    await expect(previewOfficialCatalog('nvidia', secret, undefined, redirect)).rejects.toThrow('Catalog request failed');
+    const controller = new AbortController();
+    controller.abort();
+    redirect.mockClear();
+    await expect(previewOfficialCatalog('nvidia', secret, controller.signal, redirect)).rejects.toThrow();
+    expect(redirect).not.toHaveBeenCalled();
   });
 });
