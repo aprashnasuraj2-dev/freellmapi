@@ -252,3 +252,75 @@ export async function previewOpenRouterCatalog(secret: string, signal?: AbortSig
   return { provider: 'openrouter', source: catalogUrl, checkedAt: new Date().toISOString(),
     ...parsed, inferencePermission: 'unverified', freeEligibility: 'unknown' };
 }
+
+
+// Account-scoped visibility is distinct from price, entitlement and runtime
+// capability. These providers expose model inventories but not reliable
+// account-specific cost evidence in their model-list response.
+type VisibleCatalogProvider = Exclude<OfficialProvider, 'openrouter'>;
+const visibleCatalogEndpoints: Record<VisibleCatalogProvider, { url: string; platform: string }> = {
+  openai: metadataEndpoints.openai,
+  groq: metadataEndpoints.groq,
+  nvidia: metadataEndpoints.nvidia,
+  deepseek: { url: 'https://api.deepseek.com/models', platform: 'custom' },
+  gemini: { url: 'https://generativelanguage.googleapis.com/v1beta/models', platform: 'google' },
+};
+
+export interface VisibleCatalogPreview {
+  provider: VisibleCatalogProvider;
+  checkedAt: string;
+  source: string;
+  models: CatalogPriceRow[];
+  truncated: boolean;
+  inferencePermission: 'unverified';
+  freeEligibility: 'unknown';
+}
+
+export function parseVisibleCatalog(provider: VisibleCatalogProvider, payload: unknown): Pick<VisibleCatalogPreview, 'models' | 'truncated'> {
+  const envelope = asRecord(payload);
+  const rows = provider === 'gemini' ? envelope?.models : envelope?.data;
+  if (!Array.isArray(rows)) throw new Error('Catalog is not a model list');
+  const models = new Map<string, CatalogPriceRow>();
+  for (const value of rows.slice(0, 1000)) {
+    const row = asRecord(value);
+    const id = provider === 'gemini' ? row?.name : row?.id;
+    if (!row || typeof id !== 'string' || id.length > 200 || !/^[a-zA-Z0-9_.:/-]+$/.test(id)) continue;
+    if (provider === 'gemini' && !id.startsWith('models/')) continue;
+    const next: CatalogPriceRow = {
+      id,
+      // Gemini documents separate input and output token limits. Its input
+      // ceiling is not necessarily a combined context window.
+      maxOutputTokens: provider === 'gemini' ? positiveInt(row.outputTokenLimit) : undefined,
+      advertisedTools: false,
+      pricing: 'unknown',
+    };
+    if (models.has(id)) models.set(id, { id, advertisedTools: false, pricing: 'unknown' });
+    else models.set(id, next);
+  }
+  return { models: [...models.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    truncated: rows.length >= 1000 || envelope?.has_more === true || Boolean(envelope?.nextPageToken) };
+}
+
+export async function previewOfficialCatalog(provider: OfficialProvider, secret: string, signal?: AbortSignal,
+  request: (provider: VisibleCatalogProvider, secret: string, signal: AbortSignal) => Promise<Response> = (id, key, abort) => {
+    const { url, platform } = visibleCatalogEndpoints[id];
+    return proxyFetch(url, { method: 'GET', redirect: 'manual',
+      headers: id === 'gemini' ? { 'x-goog-api-key': key, Accept: 'application/json' }
+        : { Authorization: 'Bearer ' + key, Accept: 'application/json' },
+      signal: abort }, platform, 'unknown', 10_000);
+  },
+): Promise<CatalogPricePreview | VisibleCatalogPreview> {
+  if (provider === 'openrouter') return previewOpenRouterCatalog(secret, signal);
+  const deadline = AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]);
+  deadline.throwIfAborted();
+  const response = await request(provider, secret, deadline);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('Catalog request failed');
+  }
+  const parsed = parseVisibleCatalog(provider, await boundedJson(response, 4 * 1024 * 1024));
+  parsed.models = parsed.models.filter(row => !secret || !row.id.includes(secret));
+  deadline.throwIfAborted();
+  return { provider, source: visibleCatalogEndpoints[provider].url, checkedAt: new Date().toISOString(),
+    ...parsed, inferencePermission: 'unverified', freeEligibility: 'unknown' };
+}
