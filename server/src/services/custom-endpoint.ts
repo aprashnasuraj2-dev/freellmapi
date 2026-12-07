@@ -246,7 +246,7 @@ export function listCustomEndpoints(db: Db): CustomEndpointCredential[] {
   const rows = db.prepare(`
     SELECT base_url, id, encrypted_key, iv, auth_tag
       FROM api_keys
-     WHERE platform = 'custom' AND base_url IS NOT NULL AND enabled = 1
+     WHERE platform = 'custom' AND base_url IS NOT NULL AND enabled = 1 AND activation_required = 0
      ORDER BY base_url, id
   `).all() as Array<{
     base_url: string;
