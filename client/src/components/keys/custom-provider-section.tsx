@@ -94,6 +94,7 @@ export function CustomProviderSection({ onAdded }: { onAdded?: () => void } = {}
   // "Fetch models" asks the endpoint itself what it serves instead of making the
   // user paste ids from a curl (#488).
   const [discoverOpen, setDiscoverOpen] = useState(false)
+  const [localDiscoverOpen, setLocalDiscoverOpen] = useState(false)
   // Which side of an ASYMMETRIC embedding model this endpoint serves. Nemotron
   // 3.5 keeps "query" and "passage" in different vector spaces and rejects a
   // request that carries no input_type with a 400. Symmetric models (bge-m3,
@@ -494,9 +495,17 @@ export function CustomProviderSection({ onAdded }: { onAdded?: () => void } = {}
   return (
     <div>
       <p className="text-xs text-muted-foreground mb-3">{t('keys.addCustomDescription')}</p>
+      {customType === 'chat' && (
+        <Button type="button" variant="outline" size="sm" className="mb-3" onClick={() => setLocalDiscoverOpen(true)}>
+          Ollama on this computer
+        </Button>
+      )}
       {form}
       {contractHint && <p className="text-xs text-muted-foreground mt-2" data-testid="custom-contract-hint">{contractHint}</p>}
       {errorLine}
+      {localDiscoverOpen && (
+        <DiscoverModelsDialog open={localDiscoverOpen} onOpenChange={setLocalDiscoverOpen} endpoint={{}} nativeOllama onRegistered={onAdded} />
+      )}
       {discoverOpen && (
         <DiscoverModelsDialog
           open={discoverOpen}

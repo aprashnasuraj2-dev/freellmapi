@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -21,6 +21,14 @@ export interface DiscoveredModel {
   id: string
   ownedBy: string | null
   registered: boolean
+  digest?: string
+  modelWindow?: number
+  runtimeContextWindow?: number
+  supportsTools?: boolean
+  supportsVision?: boolean
+  state?: 'cold' | 'resident' | 'loading' | 'excluded' | 'unverified'
+  selectable?: boolean
+  reason?: string
   /** Approximate context window in tokens when the upstream advertises one. */
   contextWindow?: number
   /** Human-readable price hint ("free", "$1.25/M in $2/M out") when present (#685). */
@@ -41,6 +49,7 @@ interface DiscoverResponse {
   models: DiscoveredModel[]
   total: number
   registeredCount: number
+  truncated?: boolean
 }
 
 /** How the endpoint is named to the server: a saved key row, or a base URL the
@@ -59,6 +68,7 @@ export function DiscoverModelsDialog({
   endpoint,
   onRegistered,
   builtin = false,
+  nativeOllama = false,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -66,6 +76,7 @@ export function DiscoverModelsDialog({
   onRegistered?: () => void
   /** A built-in provider key rather than a custom endpoint (#1348). */
   builtin?: boolean
+  nativeOllama?: boolean
 }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
@@ -73,24 +84,50 @@ export function DiscoverModelsDialog({
   // and disabled without living here, so the list reads as "what this endpoint
   // will serve" while the Add button still counts only what is genuinely new.
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [warmId, setWarmId] = useState('')
+  const [keepAlive, setKeepAlive] = useState('300')
+  const [numCtx, setNumCtx] = useState('')
+  const warmAbort = useRef<AbortController | null>(null)
+  useEffect(() => () => warmAbort.current?.abort(), [])
 
   // A query, not a mutation: the dialog is mounted only while open, so the
   // fetch fires on mount and the component needs no reset effect.
   const discover = useQuery<DiscoverResponse>({
-    queryKey: ['custom-endpoint-models', builtin, endpoint.keyId ?? null, endpoint.baseUrl ?? null],
-    queryFn: () => apiFetch('/api/keys/custom/discover-models', {
-      method: 'POST',
-      body: JSON.stringify({ keyId: endpoint.keyId, baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey }),
+    queryKey: ['custom-endpoint-models', builtin, nativeOllama, endpoint.keyId ?? null, endpoint.baseUrl ?? null],
+    queryFn: ({ signal }) => apiFetch(nativeOllama ? '/api/keys/local-ollama/discover' : '/api/keys/custom/discover-models', {
+      method: 'POST', signal,
+      body: JSON.stringify(nativeOllama ? {} : { keyId: endpoint.keyId, baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey }),
     }),
     retry: false,
     gcTime: 0,
     staleTime: 0,
   })
   const models = discover.data?.models ?? []
+  const warmModel = models.find(m => m.id === warmId && m.selectable && m.digest)
+  const keep = Number(keepAlive)
+  const ctx = numCtx.trim() === '' ? undefined : Number(numCtx)
+  const canWarm = !!warmModel && Number.isInteger(keep) && keep >= 1 && keep <= 3600
+    && (ctx === undefined || (Number.isInteger(ctx) && ctx >= 512 && ctx <= 131072 && warmModel.modelWindow !== undefined && ctx <= warmModel.modelWindow))
+  const warm = useMutation<DiscoveredModel & { generatedTokens: number }>({
+    meta: { silenceToast: true },
+    mutationFn: () => {
+      if (!canWarm || !warmModel) throw new Error('Select a model and valid warm-up settings.')
+      warmAbort.current = new AbortController()
+      return apiFetch('/api/keys/local-ollama/warm', { method: 'POST', signal: warmAbort.current.signal,
+        body: JSON.stringify({ id: warmModel.id, digest: warmModel.digest, keepAliveSeconds: keep, numCtx: ctx }) })
+    },
+    onSuccess: () => { void discover.refetch() },
+    onSettled: () => { warmAbort.current = null },
+  })
 
   const register = useMutation<{ created: number }>({
     meta: { silenceToast: true },
-    mutationFn: () => builtin
+    mutationFn: () => nativeOllama
+      ? apiFetch('/api/keys/local-ollama/register', {
+        method: 'POST',
+        body: JSON.stringify({ models: models.filter(m => selected.has(m.id) && !m.registered && m.selectable && m.digest).map(m => ({ id: m.id, digest: m.digest })) }),
+      })
+      : builtin
       ? apiFetch('/api/keys/discovered-models', {
         method: 'POST',
         body: JSON.stringify({ keyId: endpoint.keyId, models: [...selected] }),
@@ -134,7 +171,7 @@ export function DiscoverModelsDialog({
   }
 
   // Built-in picks are chat-only, so a media or embedding row stays locked.
-  const locked = (m: DiscoveredModel) => m.registered || (builtin && m.kind !== undefined)
+  const locked = (m: DiscoveredModel) => m.registered || (nativeOllama && !m.selectable) || (builtin && m.kind !== undefined)
   const selectable = models.filter(m => !locked(m))
   const allSelected = selectable.length > 0 && selectable.every(m => selected.has(m.id))
   const toggleAll = () => {
@@ -148,13 +185,14 @@ export function DiscoverModelsDialog({
     })
   }
 
-  const newCount = selected.size
+  const newCount = nativeOllama ? selectable.filter(m => selected.has(m.id)).length : selected.size
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup maxWidth="max-w-xl">
-        <DialogTitle>{t('keys.discoverTitle')}</DialogTitle>
-        <p className="mt-1 text-xs text-muted-foreground">{t('keys.discoverHint')}</p>
+        <DialogTitle>{nativeOllama ? 'Ollama on this computer' : t('keys.discoverTitle')}</DialogTitle>
+        <p className="mt-1 text-xs text-muted-foreground">{nativeOllama ? 'Inspect downloaded models on the gateway host. Registration uses the existing compatible inference route; it does not guarantee local-only routing.' : t('keys.discoverHint')}</p>
+        {nativeOllama && discover.data?.truncated && <p className="mt-2 text-xs text-muted-foreground">Showing the first 32 installed tags.</p>}
 
         {discover.isPending && (
           <p className="mt-4 text-xs text-muted-foreground">{t('common.loading')}</p>
@@ -194,9 +232,12 @@ export function DiscoverModelsDialog({
                     className="size-4 accent-primary"
                   />
                   <code className="min-w-0 flex-1 truncate font-mono" title={model.id}>{model.id}</code>
+                  {nativeOllama && <span className="text-[10px] text-muted-foreground" title={[model.reason, model.digest, model.modelWindow ? 'Model ceiling: ' + model.modelWindow : '', model.runtimeContextWindow ? 'Active context: ' + model.runtimeContextWindow : ''].filter(Boolean).join('\n')}>
+                    {model.state}{model.runtimeContextWindow ? ' · ' + formatContext(model.runtimeContextWindow) : ''}
+                  </span>}
                   {/* Same chips as the models table, so a discovered row reads
                       the way a registered one will. */}
-                  {model.vision && (
+                  {(model.vision || model.supportsVision) && (
                     <span title={t('models.visionTitle')} className="shrink-0 rounded-full bg-cyan-600/15 px-1.5 py-0.5 text-[10px] text-cyan-700 dark:bg-cyan-400/15 dark:text-cyan-400">
                       {t('models.vision')}
                     </span>
@@ -239,6 +280,24 @@ export function DiscoverModelsDialog({
           </>
         )}
 
+        {nativeOllama && models.some(m => m.selectable) && (
+          <div className="mt-4 space-y-2 border rounded-xl p-3 text-xs">
+            <p className="font-medium">Warm up a downloaded model</p>
+            <select aria-label="Ollama model to warm" className="w-full rounded border bg-background p-2" value={warmId} disabled={warm.isPending} onChange={e => { setWarmId(e.target.value); warm.reset() }}>
+              <option value="">Select a tag</option>
+              {models.filter(m => m.selectable && m.digest).map(m => <option key={m.id} value={m.id}>{m.id}</option>)}
+            </select>
+            <div className="flex flex-wrap gap-2">
+              <label>Keep alive (seconds)<input className="block w-28 rounded border bg-background p-1" type="number" min={1} max={3600} value={keepAlive} disabled={warm.isPending} onChange={e => setKeepAlive(e.target.value)} /></label>
+              <label>Context (optional)<input className="block w-32 rounded border bg-background p-1" type="number" min={512} max={131072} placeholder="Daemon default" value={numCtx} disabled={warm.isPending} onChange={e => setNumCtx(e.target.value)} /></label>
+            </div>
+            <p className="text-muted-foreground">Higher context allocations may exceed available RAM or VRAM.</p>
+            <Button size="sm" variant="outline" disabled={!canWarm || warm.isPending} onClick={() => warm.mutate()}>{warm.isPending ? 'Loading / probing…' : 'Warm up'}</Button>
+            {warm.isPending && <Button size="sm" variant="ghost" onClick={() => warmAbort.current?.abort()}>Cancel probe</Button>}
+            {warm.isError && <p className="text-destructive">{(warm.error as Error).message}</p>}
+            {warm.data && <p>Probe generated {warm.data.generatedTokens} tokens; active context: {warm.data.runtimeContextWindow ?? 'unknown'}.</p>}
+          </div>
+        )}
         {register.isError && (
           <p className="mt-3 text-xs text-destructive">{(register.error as Error).message}</p>
         )}
@@ -250,7 +309,7 @@ export function DiscoverModelsDialog({
           <Button
             size="sm"
             onClick={() => register.mutate()}
-            disabled={newCount === 0 || register.isPending}
+            disabled={newCount === 0 || register.isPending || warm.isPending}
           >
             {newCount === 1 ? t('keys.addModel') : t('keys.addModels', { count: newCount })}
           </Button>

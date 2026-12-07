@@ -56,7 +56,7 @@ localOllamaRouter.post('/register', async (req: Request, res: Response) => {
     return;
   }
   try {
-    const signal = cancelOnClose(res);
+    const signal = AbortSignal.any([cancelOnClose(res), AbortSignal.timeout(30_000)]);
     const baseUrl = 'http://127.0.0.1:' + localOllamaPort() + '/v1';
     const db = getDb();
     const scope = endpointScopeForBaseUrl(baseUrl);
@@ -67,8 +67,12 @@ localOllamaRouter.post('/register', async (req: Request, res: Response) => {
     if (!fresh.length) { res.json({ created: 0 }); return; }
     const models = [];
     for (const model of fresh) models.push(await inspectLocalOllamaModel(model.id, model.digest, signal));
-    if (signal.aborted) return;
-    const result = registerCustomModels(db, baseUrl, 'no-key', 'Local Ollama', undefined, models.map(m => ({
+    if (signal.aborted) throw new LocalOllamaError(504, 'local_timeout', 'Local registration exceeded its deadline.');
+    // A concurrent registration may have added a row during discovery.
+    const current = new Set((registered.all(scope) as { model_id: string }[]).map(r => r.model_id));
+    const newModels = models.filter(m => !current.has(m.id));
+    if (!newModels.length) { res.json({ created: 0 }); return; }
+    const result = registerCustomModels(db, baseUrl, 'no-key', 'Local Ollama', undefined, newModels.map(m => ({
       modelId: m.id, displayName: null, supportsTools: m.supportsTools, supportsVision: m.supportsVision,
       contextWindow: m.contextWindow,
     })));

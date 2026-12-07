@@ -40,7 +40,7 @@ export interface LocalOllamaModel {
 
 const MAX_BODY = 8 * 1024 * 1024;
 const MAX_MODELS = 32;
-const warming = new Set<number>();
+const warming = new Map<number, string>();
 
 export function localOllamaPort(): number {
   const raw = process.env.LOCAL_OLLAMA_PORT ?? '11434';
@@ -55,7 +55,7 @@ export function localOllamaPort(): number {
  * A local daemon is still a trust boundary: these checks describe its reported
  * inventory, not an OS-level proof that it cannot make external connections. */
 function requestJson(port: number, path: string, signal: AbortSignal, body?: JsonObject): Promise<JsonObject> {
-  return new Promise((resolve, reject) => {
+  return new Promise<JsonObject>((resolve, reject) => {
     const payload = body === undefined ? undefined : JSON.stringify(body);
     const req = http.request({
       hostname: '127.0.0.1', port, path, method: payload === undefined ? 'GET' : 'POST',
@@ -98,7 +98,7 @@ function requestJson(port: number, path: string, signal: AbortSignal, body?: Jso
     if (err instanceof LocalOllamaError) throw err;
     if (signal.aborted) throw new LocalOllamaError(504, 'local_timeout', 'Local Ollama operation was cancelled or timed out.');
     throw new LocalOllamaError(503, 'local_offline', 'Cannot reach Ollama on this computer.');
-  }) as Promise<JsonObject>;
+  });
 }
 
 function rows(value: JsonObject): JsonObject[] {
@@ -139,7 +139,7 @@ async function describe(port: number, row: JsonObject, running: JsonObject[], si
     modelWindow: ceiling, runtimeContextWindow: allocation,
     contextWindow: ceiling !== undefined && allocation !== undefined ? Math.min(ceiling, allocation) : undefined,
     vramBytes: positiveInt(active?.size_vram),
-    state: warming.has(port) ? 'loading' : active ? 'resident' : 'cold',
+    state: warming.get(port) === id ? 'loading' : active ? 'resident' : 'cold',
     selectable: true,
   };
 }
@@ -184,7 +184,7 @@ export async function inspectLocalOllamaModel(id: string, digest: string, signal
 export async function warmLocalOllama(id: string, digest: string, keepAliveSeconds: number, numCtx?: number, signal?: AbortSignal) {
   const port = localOllamaPort();
   if (warming.has(port)) throw new LocalOllamaError(409, 'local_busy', 'A local warm-up is already running.');
-  warming.add(port);
+  warming.set(port, id);
   const deadline = AbortSignal.any([AbortSignal.timeout(120_000), ...(signal ? [signal] : [])]);
   try {
     const before = await exactModel(port, id, digest, deadline);
