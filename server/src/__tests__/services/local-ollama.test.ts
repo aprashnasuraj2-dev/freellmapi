@@ -118,9 +118,9 @@ describe('native Ollama dashboard integration', () => {
         const base = 'http://127.0.0.1:' + addr.port + '/primary/' + i + '/v1';
         const primary = registerCustomModels(db, base, 'no-key', 'Fixture primary ' + i, undefined,
           [{ modelId: 'primary-fixture-' + i, displayName: null, supportsTools: false, supportsVision: false, contextWindow: 4096 }]);
-        const name = 'local-fallback-fixture-' + i;
+        const name = 'local-fb-' + i;
         const profileResponse = await post('/api/profiles', { name, empty: true }, token);
-        expect(profileResponse.status).toBe(201);
+        expect(profileResponse.status, 'profile ' + i + ': ' + (profileResponse.status !== 201 ? await profileResponse.clone().text() : '')).toBe(201);
         const profile = await profileResponse.json();
         db.prepare("UPDATE profiles SET routing_strategy = 'priority' WHERE id = ?").run(profile.id);
         const entry = db.prepare('INSERT INTO profile_models (profile_id, model_db_id, priority, enabled) VALUES (?, ?, ?, 1)');
