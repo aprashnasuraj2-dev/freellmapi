@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { existsSync } from 'node:fs';
+import { desktopChannel } from './build-channel.js';
 import { pathToFileURL } from 'node:url';
 import { app, dialog, ipcMain, safeStorage, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 
@@ -33,7 +34,7 @@ export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPor
 ): void {
   // Explicit developer opt-in. Do not download or execute packages selected by
   // a renderer, remote user, or API caller. The path must be operator-controlled.
-  const entry = process.env.FREELLMAPI_SIWC_DEVKIT_ENTRY;
+  const entry = process.env.FREELLMAPI_SIWC_DEVKIT_ENTRY || (desktopChannel.experimental ? path.join(app.getPath('userData'), 'siwc-devkit', 'packages', 'local', 'dist', 'index.js') : undefined);
   let runtimePromise: Promise<Runtime> | undefined;
   let active: AbortController | undefined;
   const available = () => {
@@ -45,7 +46,7 @@ export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPor
     if (!runtimePromise) runtimePromise = (async () => {
       const sdk = await loadSdk(entry!);
       return sdk.createChatGPT({
-        appName: 'FreeLLMAPI', appId: 'freellmapi-local-playground', redirectPort: 0, sendHostId: true,
+        appName: desktopChannel.name, appId: desktopChannel.experimental ? 'freellm-suraj-local-playground' : 'freellmapi-local-playground', redirectPort: 0, sendHostId: true,
         storageDir: path.join(app.getPath('userData'), 'chatgpt-plan'),
         credentialEncryption: {
           id: 'electron-safe-storage-v1', isAvailable: available,
@@ -93,7 +94,7 @@ export function installChatGPTPlan(getWindow: () => BrowserWindow | null, getPor
   async function consent(win: BrowserWindow, message: string, detail: string) {
     const result = await dialog.showMessageBox(win, {
       type: 'question', buttons: ['Cancel', 'Continue'], defaultId: 0, cancelId: 0,
-      title: 'FreeLLMAPI · ChatGPT plan', message, detail, noLink: true,
+      title: desktopChannel.name + ' · ChatGPT plan', message, detail, noLink: true,
     });
     if (result.response !== 1 || win.isDestroyed()) throw new Error('Canceled.');
   }
