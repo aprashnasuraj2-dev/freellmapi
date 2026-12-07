@@ -59,6 +59,26 @@ describe('custom model sync', () => {
     }
   });
 
+  it('coalesces scheduled/manual passes and skips explicitly paid experimental rows', async () => {
+    vi.stubEnv('FREELLMAPI_EXPERIMENTAL_CHANNEL', 'freellm-suraj');
+    try {
+      addCustomEndpoint('http://localhost:9999');
+      const mocked = vi.mocked(discoverEndpointModels);
+      mocked.mockResolvedValue([
+        { id: 'free-model', ownedBy: null, priceNote: 'free', isFree: true },
+        { id: 'paid-model', ownedBy: null, priceNote: '$1/M in', isFree: false },
+      ]);
+      const one = runCustomModelSync(getDb());
+      const two = runCustomModelSync(getDb());
+      expect(one).toBe(two);
+      const result = await one;
+      expect(result.added).toBe(1);
+      expect(result.paidSkipped).toBe(1);
+      expect(mocked).toHaveBeenCalledTimes(1);
+      expect(customModelIds()).toEqual(['free-model']);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('reports zero endpoints when none are configured', async () => {
     const result = await runCustomModelSync(getDb());
     expect(result.endpoints).toBe(0);
