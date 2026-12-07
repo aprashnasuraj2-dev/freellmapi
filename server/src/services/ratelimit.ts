@@ -4,7 +4,7 @@ import { getDb, getSetting, setSetting } from '../db/index.js';
 import { isLoopbackOrPrivateUrl } from '../lib/url-guard.js';
 import { parseModelScope, scopeAllows } from '../lib/model-scope.js';
 import { providerTimeoutMs } from '../lib/provider-timeout.js';
-import { quotaAccountKeyIds } from '../lib/quota-account-groups.js';
+import { quotaAccountKeyIds, OPENROUTER_FREE_DAILY_POOL } from '../lib/quota-account-groups.js';
 
 interface Window {
   timestamps: number[];
@@ -392,13 +392,13 @@ function canUseOpenRouterFreePool(accountKeys: readonly number[], now: number): 
   const minuteStart = now - MINUTE;
   const since = Math.min(dayStart, minuteStart);
   const persisted = withDb(db => db.prepare(`
-    SELECT COALESCE(SUM(CASE WHEN created_at_ms > ? THEN 1 ELSE 0 END), 0) AS daily,
+    SELECT COALESCE(SUM(CASE WHEN created_at_ms >= ? THEN 1 ELSE 0 END), 0) AS daily,
            COALESCE(SUM(CASE WHEN created_at_ms > ? THEN 1 ELSE 0 END), 0) AS minute
       FROM rate_limit_usage
      WHERE platform = 'openrouter' AND kind = 'request'
        AND (substr(model_id, -5) = ':free' OR model_id = 'openrouter/free')
        AND key_id IN (${accountKeys.map(() => '?').join(',')})
-       AND created_at_ms > ?
+       AND created_at_ms >= ?
   `).get(dayStart, minuteStart, ...accountKeys, since) as { daily: number; minute: number });
   // Do not replace a missing persistent quota ledger with a fresh allowance.
   if (!persisted) return false;
@@ -424,16 +424,47 @@ function canUseOpenRouterFreePool(accountKeys: readonly number[], now: number): 
       const model = windowKey.slice('openrouter:'.length, -suffix.length);
       if (!isOpenRouterFreeModel('openrouter', model)) continue;
       const start = daily ? dayStart : minuteStart;
-      const used = window.timestamps.filter(ts => ts > start).length;
+      const used = window.timestamps.filter(ts => daily ? ts >= start : ts > start).length;
       if (daily) pendingDaily += used;
       else pendingMinute += used;
       break;
     }
   }
-  // Account identity and upstream reset alignment are operator inputs; this
-  // local admission guard uses the existing UTC daily accounting convention.
-  return persisted.daily + pendingDaily + inFlight < openRouterFreeDailyCap()
-    && persisted.minute + pendingMinute + inFlight < 20;
+  if (persisted.daily + pendingDaily + inFlight >= openRouterFreeDailyCap()
+    || persisted.minute + pendingMinute + inFlight >= 20) return false;
+
+  // The authenticated daily counter includes activity outside this gateway.
+  // Reconcile the latest observation per declared credential against ALL
+  // local attempts since that probe began. Never add the reported remaining
+  // to the local allowance, and never let a snapshot raise the local ceiling.
+  const observed = withDb(db => {
+    const placeholders = accountKeys.map(() => '?').join(',');
+    const rows = db.prepare(`
+      SELECT remaining_value AS remaining, observed_at AS observedAt, reset_at AS resetAt
+        FROM provider_quota_state
+       WHERE platform = 'openrouter' AND quota_pool_key = ? AND metric = 'requests'
+         AND source = 'quota_api' AND key_id IN (${placeholders})
+    `).all(OPENROUTER_FREE_DAILY_POOL, ...accountKeys) as { remaining: number | null; observedAt: string; resetAt: string | null }[];
+    for (const row of rows) {
+      const reset = Date.parse(row.resetAt ?? '');
+      if (Number.isFinite(reset) && reset <= now) continue;
+      const utc = row.observedAt.replace(' ', 'T');
+      const at = Date.parse(utc.endsWith('Z') ? utc : utc + 'Z');
+      if (!Number.isFinite(reset) || !Number.isFinite(at) || at < dayStart || at > now
+        || row.remaining === null || !Number.isSafeInteger(row.remaining) || row.remaining < 0) return false;
+      const local = db.prepare(`
+        SELECT COUNT(*) AS used FROM rate_limit_usage
+         WHERE platform = 'openrouter' AND kind = 'request'
+           AND (substr(model_id, -5) = ':free' OR model_id = 'openrouter/free')
+           AND key_id IN (${placeholders}) AND created_at_ms >= ?
+      `).get(...accountKeys, at) as { used: number };
+      // Memory debt may predate the observation; counting it all is the
+      // conservative choice. In-flight work may likewise already be observed.
+      if (local.used + pendingDaily + inFlight >= row.remaining) return false;
+    }
+    return true;
+  });
+  return observed === true;
 }
 
 export function canMakeRequest(
