@@ -14,6 +14,8 @@ extraResources:
     to: client-dist
   - from: scripts/setup-chatgpt-plan.ps1
     to: setup-chatgpt-plan.ps1
+  - from: scripts/start-claude-suraj.ps1
+    to: start-claude-suraj.ps1
 win:
   target:
     - target: nsis
