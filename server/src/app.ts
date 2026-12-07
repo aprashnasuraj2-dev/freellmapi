@@ -262,6 +262,9 @@ export function createApp(config?: Config) {
   // AsyncLocalStorage so logRequest() can read it from any depth.
   app.use(gatewayDeadlineMiddleware);
   app.use(clientContextMiddleware);
+  if (process.env.FREELLMAPI_EXPERIMENTAL_CHANNEL === 'freellm-suraj') {
+    app.use((_req, res, next) => { res.setHeader('X-FreeLLM-Channel', 'freellm-suraj'); next(); });
+  }
   app.use(localOnlyMiddleware);
 
   // Ollama emulation owns only its exact fixed /api/* paths. Mount it before
