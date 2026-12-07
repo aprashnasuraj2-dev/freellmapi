@@ -12,6 +12,7 @@ import { getDashboardWindow, openDashboard } from './window.js';
 import { installChatGPTPlan } from './chatgpt-plan.js';
 import { desktopChannel } from './build-channel.js';
 import { installExperimentalSession } from './experimental-session.js';
+import { applyExperimentalWebSettings, installExperimentalWebSettings } from './experimental-web-settings.js';
 import { todayStats, hourlyRequests, successRateToday } from './stats.js';
 import { normalizeLocale, nativeStrings, type NativeLocale } from './i18n.js';
 import { installGpuRecovery } from './gpu-recovery-host.js';
@@ -42,6 +43,7 @@ if (!app.requestSingleInstanceLock()) {
   let resolvedPort = DEFAULT_PORT;
   installChatGPTPlan(getDashboardWindow, () => resolvedPort);
   installExperimentalSession(getDashboardWindow, () => resolvedPort);
+  installExperimentalWebSettings(getDashboardWindow, () => resolvedPort);
   let sessionToken = '';
   // The dashboard owns the theme (its Settings dialog); the popover and the
   // window vibrancy follow. The persisted choice may be 'system', in which
@@ -301,7 +303,7 @@ if (!app.requestSingleInstanceLock()) {
       // admission prerequisite. Explicitly configured optional policies remain opt-in.
       process.env.FREELLMAPI_COST_POLICY ??= 'legacy';
       process.env.FREELLMAPI_EXPERIMENTAL_CHANNEL = 'freellm-suraj';
-      process.env.FREELLMAPI_OBSCURA_PATH ??= path.join(app.getPath('userData'), 'obscura', process.platform === 'win32' ? 'obscura.exe' : 'obscura');
+      applyExperimentalWebSettings();
       // A long agent session consists of bounded individual requests. Avoid
       // disabling timeouts or extending them indefinitely on provider failure.
       process.env.STRICT_FALLBACK_DEADLINE ??= '1';
