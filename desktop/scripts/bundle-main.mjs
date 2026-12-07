@@ -6,5 +6,6 @@ await build({
   entryPoints: ['src/main.ts'], bundle: true, platform: 'node', format: 'esm', mainFields: ['module', 'main'],
   external: ['electron', 'electron-updater', './server.mjs'], outfile: 'build/main.mjs',
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+  define: { 'process.env.FREEAPI_BUILD_CHANNEL': JSON.stringify(process.env.FREEAPI_BUILD_CHANNEL === 'experimental' ? 'experimental' : 'stable') },
   logLevel: 'info',
 });
