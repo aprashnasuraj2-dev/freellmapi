@@ -1,0 +1,36 @@
+name: Experimental Windows (artifacts only)
+on:
+  pull_request:
+    branches: [main]
+    paths: ['desktop/**', 'server/**', 'client/**', '.github/workflows/experimental-windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm --prefix desktop ci
+      - run: npm --prefix desktop test
+      - run: npm --prefix desktop run dist:win:experimental
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Check isolated artifact names
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem desktop/dist-experimental/FreeLLMAPI-Experimental-Setup-*.exe
+          $portable = Get-ChildItem desktop/dist-experimental/FreeLLMAPI-Experimental-*-x64.zip
+          if (!$installer -or !$portable) { throw 'Experimental artifacts missing' }
+          Get-FileHash $installer.FullName, $portable.FullName -Algorithm SHA256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: experimental-windows
+          path: |
+            desktop/dist-experimental/FreeLLMAPI-Experimental-Setup-*.exe
+            desktop/dist-experimental/FreeLLMAPI-Experimental-*-x64.zip
+          if-no-files-found: error
