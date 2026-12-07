@@ -60,6 +60,7 @@ import * as customDecisionFormat from '../migrations/20261130_000001_custom_deci
 import * as requestAttemptsPointer from '../migrations/20261201_000001_request_attempts_pointer.js';
 import * as chainRetirementMark from '../migrations/20261203_000001_chain_retirement_mark.js';
 import * as localOllamaModels from '../migrations/20261207_000001_local_ollama_models.js';
+import * as officialCredentialLifecycle from '../migrations/20261207_000002_official_credential_lifecycle.js';
 
 export interface MigrationModule {
   up(db: Db): void;
@@ -131,6 +132,7 @@ export const CUSTOM_DECISION_FORMAT_FILENAME = '20261130_000001_custom_decision_
 export const REQUEST_ATTEMPTS_POINTER_FILENAME = '20261201_000001_request_attempts_pointer.ts';
 export const CHAIN_RETIREMENT_MARK_FILENAME = '20261203_000001_chain_retirement_mark.ts';
 export const LOCAL_OLLAMA_MODELS_FILENAME = '20261207_000001_local_ollama_models.ts';
+export const OFFICIAL_CREDENTIAL_LIFECYCLE_FILENAME = '20261207_000002_official_credential_lifecycle.ts';
 
 export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: LEGACY_BASELINE_FILENAME, module: legacyBaseline },
@@ -194,4 +196,5 @@ export const DEFAULT_MIGRATIONS: readonly DefaultMigration[] = [
   { filename: REQUEST_ATTEMPTS_POINTER_FILENAME, module: requestAttemptsPointer },
   { filename: CHAIN_RETIREMENT_MARK_FILENAME, module: chainRetirementMark },
   { filename: LOCAL_OLLAMA_MODELS_FILENAME, module: localOllamaModels },
+  { filename: OFFICIAL_CREDENTIAL_LIFECYCLE_FILENAME, module: officialCredentialLifecycle },
 ];
