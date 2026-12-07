@@ -129,6 +129,33 @@ describe('custom model sync', () => {
     expect(customModelIds()).toEqual([]);
   });
 
+  it('does not re-enable an existing disabled credential on registration or secret re-submission', () => {
+    const db = getDb();
+    const base = 'https://api.openai.com/v1';
+    addDisabledCustomEndpoint(base);
+    const row = db.prepare('SELECT id FROM api_keys WHERE base_url = ?').get(base) as { id: number };
+    const entries = [{ modelId: 'fixture-model', displayName: null }];
+    expect(registerCustomModels(db, base, undefined, undefined, row.id, entries).keyId).toBe(row.id);
+    expect(registerCustomModels(db, base, 'mocked-api-key', undefined, undefined, entries).keyId).toBe(row.id);
+    expect(db.prepare('SELECT enabled, status FROM api_keys WHERE id = ?').get(row.id)).toEqual({ enabled: 0, status: 'healthy' });
+  });
+
+  it('does not register discovered models after the credential is disabled in flight', async () => {
+    const db = getDb();
+    const base = 'http://localhost:9999';
+    addCustomEndpoint(base);
+    const discovery = discoverEndpointModels as unknown as ReturnType<typeof vi.fn>;
+    discovery.mockImplementationOnce(async () => {
+      db.prepare('UPDATE api_keys SET enabled = 0 WHERE base_url = ?').run(base);
+      return [{ id: 'late-model', ownedBy: null }];
+    });
+    const result = await runCustomModelSync(db);
+    expect(discovery).toHaveBeenCalledTimes(1);
+    expect(result.added).toBe(0);
+    expect(customModelIds()).toEqual([]);
+    expect(db.prepare('SELECT enabled FROM api_keys WHERE base_url = ?').get(base)).toEqual({ enabled: 0 });
+  });
+
   it('syncs the enabled endpoint while skipping a disabled one', async () => {
     addDisabledCustomEndpoint('http://off:9999');
     addCustomEndpoint('http://on:9999');
