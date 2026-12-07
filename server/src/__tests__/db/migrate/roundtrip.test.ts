@@ -64,6 +64,7 @@ const CUSTOM_DECISION_FORMAT_FILENAME = '20261130_000001_custom_decision_format.
 const REQUEST_ATTEMPTS_POINTER_FILENAME = '20261201_000001_request_attempts_pointer.ts';
 const CHAIN_RETIREMENT_MARK_FILENAME = '20261203_000001_chain_retirement_mark.ts';
 const LOCAL_OLLAMA_MODELS_FILENAME = '20261207_000001_local_ollama_models.ts';
+const OFFICIAL_CREDENTIAL_LIFECYCLE_FILENAME = '20261207_000002_official_credential_lifecycle.ts';
 
 interface SchemaRow {
   type: string;
@@ -175,6 +176,7 @@ describe('migration round trip', () => {
         REQUEST_ATTEMPTS_POINTER_FILENAME,
         CHAIN_RETIREMENT_MARK_FILENAME,
         LOCAL_OLLAMA_MODELS_FILENAME,
+        OFFICIAL_CREDENTIAL_LIFECYCLE_FILENAME,
       ]);
     } finally {
       db.close();
