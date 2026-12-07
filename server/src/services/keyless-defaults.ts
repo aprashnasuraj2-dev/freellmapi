@@ -151,10 +151,10 @@ export function enrollNewExperimentalKeylessChat(catalog: CatalogRows, db: Db = 
   const previous = getSetting(EXPERIMENTAL_SEEN);
   let seen: Set<string>;
   if (previous === undefined || previous === null) {
-    seen = new Set(chatPlatforms(appliedCatalog(db)));
-    // Existing installs may have deleted a provider before this ledger existed.
-    // Establish a baseline, then only enroll later newly published platforms.
-    for (const platform of offered) seen.add(platform);
+    const prior = appliedCatalog(db);
+    // The previously applied document is the baseline, not the incoming one.
+    // Without a prior document, preserve existing choices and initialize only.
+    seen = new Set(prior ? chatPlatforms(prior) : offered);
   } else {
     try {
       const parsed: unknown = JSON.parse(previous);
