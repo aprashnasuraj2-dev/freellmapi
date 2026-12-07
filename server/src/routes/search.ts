@@ -2,12 +2,31 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { listSearchEngines, updateSearchEngine, runSearch, searchStatus, SearchError } from '../services/search.js';
+import { browsePublicPage, localBrowserStatus } from '../services/local-browser.js';
+import { isLoopbackRequest } from '../lib/loopback.js';
 import { getSyncState } from '../services/catalog-sync.js';
 
 // Dashboard: the Models → Search page (#1174). Engines come from the catalog's
 // searchEngines registry (plus custom relays); this lists them with key and
 // usage counts and lets the operator switch one off or change the order.
 export const searchRouter = Router();
+
+searchRouter.get('/local-browser', (req, res) => {
+  if (!isLoopbackRequest(req)) { res.status(403).json({ error: { message: 'Local browser requires local access.' } }); return; }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(localBrowserStatus());
+});
+searchRouter.post('/local-browser/read', async (req, res) => {
+  if (!isLoopbackRequest(req)) { res.status(403).json({ error: { message: 'Local browser requires local access.' } }); return; }
+  const parsed = z.object({ url: z.string().url().max(2048) }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: { message: 'Provide a public website URL.' } }); return; }
+  const ctrl = new AbortController();
+  const close = () => { if (!res.writableEnded) ctrl.abort(); };
+  res.once('close', close);
+  try { res.setHeader('Cache-Control', 'no-store'); res.json(await browsePublicPage(parsed.data.url, ctrl.signal)); }
+  catch (err) { if (!res.destroyed && !res.headersSent) res.status(502).json({ error: { message: err instanceof Error ? err.message : 'Browser failed.' } }); }
+  finally { res.off('close', close); }
+});
 
 // Dashboard diagnostics only: local catalog/key/cooldown state. No provider
 // probes, license changes, catalog enrollment or bypass of the 30-day gate.
