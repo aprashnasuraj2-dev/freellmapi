@@ -1,3 +1,4 @@
+import { invalidateFreeCatalog, rememberFreeCatalog } from '../lib/cost-admission.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db/index.js';
@@ -175,6 +176,7 @@ officialConnectionsRouter.post('/:id/catalog-preview', async (req, res) => {
   const onClose = () => { if (!res.writableEnded) controller.abort(); };
   res.once('close', onClose);
   try {
+    if (provider === 'openrouter') invalidateFreeCatalog(db, id);
     const result = await previewOfficialCatalog(provider, secret, controller.signal);
     if (controller.signal.aborted || res.destroyed || res.headersSent) return;
     const current = db.prepare('SELECT platform, base_url, encrypted_key, iv, auth_tag FROM api_keys WHERE id = ?').get(id) as
@@ -183,6 +185,7 @@ officialConnectionsRouter.post('/:id/catalog-preview', async (req, res) => {
       || current.encrypted_key !== row.encrypted_key || current.iv !== row.iv || current.auth_tag !== row.auth_tag) {
       res.status(409).json({ error: { message: 'Credential changed during the check. Please check again.' } }); return;
     }
+    if (provider === 'openrouter') rememberFreeCatalog(db, row, result);
     res.json(result);
   } catch {
     if (!res.destroyed && !res.headersSent) res.status(502).json({ error: { message: 'Could not verify the provider catalog. No routes were changed.' } });
