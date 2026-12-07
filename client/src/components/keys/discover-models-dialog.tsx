@@ -193,7 +193,7 @@ export function DiscoverModelsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup maxWidth="max-w-xl">
         <DialogTitle>{nativeOllama ? 'Ollama on this computer' : t('keys.discoverTitle')}</DialogTitle>
-        <p className="mt-1 text-xs text-muted-foreground">{nativeOllama ? 'Inspect downloaded models on the gateway host. Registration uses the existing compatible inference route; it does not guarantee local-only routing.' : t('keys.discoverHint')}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{nativeOllama ? 'Inspect downloaded models on the gateway host. Managed inference rechecks the registered digest and active context; warm the model before use. This does not make other routes local-only.' : t('keys.discoverHint')}</p>
         {nativeOllama && discover.data?.truncated && <p className="mt-2 text-xs text-muted-foreground">Showing the first 32 installed tags.</p>}
 
         {discover.isPending && (

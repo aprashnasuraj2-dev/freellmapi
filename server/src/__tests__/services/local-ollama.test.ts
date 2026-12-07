@@ -5,6 +5,7 @@ import { createApp } from '../../app.js';
 import { getDb, initDb, getUnifiedApiKey } from '../../db/index.js';
 import { mintDashboardToken } from '../helpers/auth.js';
 import { runCustomModelSync } from '../../services/custom-model-sync.js';
+import { registerCustomModels } from '../../services/custom-model-register.js';
 
 const DIGEST = 'a'.repeat(64);
 const TAG = 'qwen3:4b';
@@ -12,6 +13,9 @@ const LOCAL = { model: TAG, digest: DIGEST, size: 123456789 };
 let fixture: http.Server;
 let resident = false;
 let generationCount = 0;
+let chatCount = 0;
+let primaryCalls: Map<string, number>;
+let lastChatAuthorization: string | undefined;
 let generationBody: Record<string, unknown>;
 let currentDigest = DIGEST;
 let returnEmptyGeneration = false;
@@ -20,6 +24,9 @@ let redirect = false;
 beforeEach(async () => {
   resident = false;
   generationCount = 0;
+  chatCount = 0;
+  primaryCalls = new Map();
+  lastChatAuthorization = undefined;
   generationBody = {};
   currentDigest = DIGEST;
   returnEmptyGeneration = false;
@@ -36,6 +43,17 @@ beforeEach(async () => {
       reply({ models: resident ? [{ ...LOCAL, digest: currentDigest, context_length: 4096, size_vram: 200 }] : [] });
     } else if (req.url === '/api/show' && body.model === TAG) {
       reply({ details: { format: 'gguf' }, capabilities: ['completion', 'tools'], model_info: { 'general.architecture': 'qwen3', 'qwen3.context_length': 32768 } });
+    } else if (req.url?.startsWith('/primary/') && req.url.endsWith('/v1/chat/completions')) {
+      primaryCalls.set(req.url, (primaryCalls.get(req.url) ?? 0) + 1);
+      res.statusCode = 429;
+      res.setHeader('Retry-After', '60');
+      reply({ error: { message: 'rate limit reached', type: 'rate_limit_error' } });
+    } else if (req.url === '/v1/chat/completions') {
+      chatCount++;
+      lastChatAuthorization = req.headers.authorization;
+      reply({ id: 'local-fixture', object: 'chat.completion', created: 1, model: TAG,
+        choices: [{ index: 0, message: { role: 'assistant', content: 'Local fixture answer.' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
     } else if (req.url === '/api/generate') {
       generationCount++;
       generationBody = body;
@@ -65,8 +83,8 @@ describe('native Ollama dashboard integration', () => {
     if (!server.listening) await new Promise<void>(resolve => server.once('listening', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('no dashboard port');
-    const post = (path: string, body: unknown, auth?: string) => fetch('http://127.0.0.1:' + address.port + '/api/keys/local-ollama/' + path, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: 'Bearer ' + auth } : {}) }, body: JSON.stringify(body),
+    const post = (path: string, body: unknown, auth?: string) => fetch('http://127.0.0.1:' + address.port + (path.startsWith('/') ? path : '/api/keys/local-ollama/' + path), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: 'Bearer ' + auth } : {}), ...(path === '/v1/messages' ? { 'anthropic-version': '2023-06-01' } : {}) }, body: JSON.stringify(body),
     });
     try { await run(post, token); } finally {
       server.closeAllConnections();
@@ -83,6 +101,49 @@ describe('native Ollama dashboard integration', () => {
       expect(getDb().prepare('SELECT COUNT(*) AS n FROM local_ollama_models').get()).toEqual({ n: 0 });
     });
   });
+
+  it('runs 20 independent controlled primary 429 to managed local fallback turns through the real Messages API', async () => {
+    await withDashboard(async (post, token) => {
+      resident = true;
+      const added = await post('register', { models: [{ id: TAG, digest: DIGEST }] }, token);
+      expect(added.status).toBe(201);
+      const local = await added.json();
+      const localId = local.models[0].modelDbId;
+      const db = getDb();
+      const addr = fixture.address();
+      if (!addr || typeof addr === 'string') throw new Error('missing fixture port');
+      for (let i = 0; i < 20; i++) {
+        // Independent fixture routes isolate quota cooldowns. The real router,
+        // provider HTTP transport, unified auth and Anthropic codec all run.
+        const base = 'http://127.0.0.1:' + addr.port + '/primary/' + i + '/v1';
+        const primary = registerCustomModels(db, base, 'no-key', 'Fixture primary ' + i, undefined,
+          [{ modelId: 'primary-fixture-' + i, displayName: null, supportsTools: false, supportsVision: false, contextWindow: 4096 }]);
+        const name = 'local-fallback-fixture-' + i;
+        const profileResponse = await post('/api/profiles', { name, empty: true }, token);
+        expect(profileResponse.status).toBe(201);
+        const profile = await profileResponse.json();
+        db.prepare("UPDATE profiles SET routing_strategy = 'priority' WHERE id = ?").run(profile.id);
+        const entry = db.prepare('INSERT INTO profile_models (profile_id, model_db_id, priority, enabled) VALUES (?, ?, ?, 1)');
+        entry.run(profile.id, primary.registered[0]!.modelDbId, 1);
+        entry.run(profile.id, localId, 2);
+        const response = await post('/v1/messages', { model: 'auto:' + name, max_tokens: 64,
+          messages: [{ role: 'user', content: 'Fixture request ' + i }] }, getUnifiedApiKey());
+        expect(response.status, 'fixture ' + i + ': ' + (response.status !== 200 ? await response.clone().text() : '')).toBe(200);
+        expect(response.headers.get('X-Routed-Via')).toContain(TAG);
+        const body = await response.json();
+        expect(body.content).toEqual(expect.arrayContaining([{ type: 'text', text: 'Local fixture answer.' }]));
+        expect(primaryCalls.get('/primary/' + i + '/v1/chat/completions')).toBe(1);
+      }
+      expect(chatCount).toBe(20);
+      expect(lastChatAuthorization).toBeUndefined();
+      // A changed revision must not be forwarded to the local chat endpoint.
+      currentDigest = 'b'.repeat(64);
+      const denied = await post('/v1/messages', { model: TAG, max_tokens: 64,
+        messages: [{ role: 'user', content: 'Do not send to a replaced model.' }] }, getUnifiedApiKey());
+      expect(denied.status).not.toBe(200);
+      expect(chatCount).toBe(20);
+    });
+  }, 30_000);
 
   it('persists the exact revision, updates measured context after warm-up, and skips generic discovery', async () => {
     await withDashboard(async (post, token) => {
