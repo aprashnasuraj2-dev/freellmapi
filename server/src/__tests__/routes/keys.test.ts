@@ -122,10 +122,52 @@ describe('Keys API', () => {
     expect(inventory.body.accounts).toEqual(expect.arrayContaining([expect.objectContaining({ keyId: staged.body.keyId, provider, enabled: false, inferencePermission: 'unverified' })]));
     expect(JSON.stringify(inventory.body)).not.toContain(secret);
     // A duplicate staging attempt never changes an existing active row.
-    db.prepare('UPDATE api_keys SET enabled = 1 WHERE id = ?').run(staged.body.keyId);
+    const activated = await request(app, 'PATCH', '/api/keys/' + staged.body.keyId, { enabled: true });
+    expect(activated.status).toBe(200);
     const active = await request(app, 'POST', '/api/keys/official-connections/stage', { provider, key: secret });
     expect(active.body).toMatchObject({ keyId: staged.body.keyId, enabled: true, created: false });
     expect(db.prepare('SELECT COUNT(*) AS n FROM api_keys').get()).toEqual({ n: 1 });
+  });
+
+  it('keeps a staged credential disabled during rotation, platform enable and generic duplicate add', async () => {
+    const db = getDb();
+    const stage = await request(app, 'POST', '/api/keys/official-connections/stage', { provider: 'groq', key: 'fixture-staged-old' });
+    const id = stage.body.keyId;
+    const state = () => db.prepare('SELECT enabled, activation_required FROM api_keys WHERE id = ?').get(id);
+    expect(state()).toEqual({ enabled: 0, activation_required: 1 });
+    expect(() => db.prepare('UPDATE api_keys SET enabled = 1 WHERE id = ?').run(id)).toThrow();
+    const other = await request(app, 'POST', '/api/keys', { platform: 'groq', key: 'fixture-ordinary' });
+    expect(other.status).toBe(201);
+    await request(app, 'PATCH', '/api/keys/platform/groq', { enabled: false });
+    const bulk = await request(app, 'PATCH', '/api/keys/platform/groq', { enabled: true });
+    expect(bulk.status).toBe(200);
+    expect(bulk.body.updatedKeys).toBe(1);
+    expect(state()).toEqual({ enabled: 0, activation_required: 1 });
+    const rotated = await request(app, 'PATCH', '/api/keys/' + id, { key: 'fixture-staged-new' });
+    expect(rotated.status).toBe(200);
+    expect(state()).toEqual({ enabled: 0, activation_required: 1 });
+    expect((await request(app, 'POST', '/api/keys', { platform: 'groq', key: 'fixture-staged-new' })).status).toBe(409);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM api_keys').get()).toEqual({ n: 2 });
+    expect((await request(app, 'PATCH', '/api/keys/' + id, { enabled: true })).status).toBe(200);
+    expect(state()).toEqual({ enabled: 1, activation_required: 0 });
+  });
+
+  it('invalidates old credential evidence transactionally while retaining quota history and usage', async () => {
+    const db = getDb();
+    const stage = await request(app, 'POST', '/api/keys/official-connections/stage', { provider: 'openrouter', key: 'fixture-old' });
+    const id = stage.body.keyId;
+    db.prepare("UPDATE api_keys SET verification_basis = 'inference_verified', last_healthy_at = datetime('now') WHERE id = ?").run(id);
+    db.prepare("INSERT INTO provider_quota_state (platform,key_id,quota_pool_key,metric,limit_value,remaining_value) VALUES ('openrouter',?,'openrouter::free-daily-requests','requests',1000,900)").run(id);
+    db.prepare("INSERT INTO provider_quota_observations (id,platform,key_id,quota_pool_key,metric) VALUES ('rotation-fixture','openrouter',?,'openrouter::free-daily-requests','requests')").run(id);
+    db.prepare("INSERT INTO rate_limit_usage (platform,model_id,key_id,kind,created_at_ms) VALUES ('openrouter','fixture:free',?,'request',?)").run(id, Date.now());
+    const current = () => db.prepare('SELECT COUNT(*) AS n FROM provider_quota_state WHERE key_id = ?').get(id);
+    expect((await request(app, 'PATCH', '/api/keys/' + id, { key: 'fixture-old' })).status).toBe(200);
+    expect(current()).toEqual({ n: 1 });
+    expect((await request(app, 'PATCH', '/api/keys/' + id, { key: 'fixture-new' })).status).toBe(200);
+    expect(current()).toEqual({ n: 0 });
+    expect(db.prepare('SELECT verification_basis, last_healthy_at, enabled FROM api_keys WHERE id = ?').get(id)).toEqual({ verification_basis: null, last_healthy_at: null, enabled: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM provider_quota_observations WHERE key_id = ?').get(id)).toEqual({ n: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM rate_limit_usage WHERE key_id = ?').get(id)).toEqual({ n: 1 });
   });
 
   it('rejects unknown providers, sentinel credentials and embedded controls in staging', async () => {
