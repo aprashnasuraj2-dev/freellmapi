@@ -1,12 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { NextFunction, Request, Response } from 'express';
 
-type Policy = { readonly mode: 'local-only'; readonly exactTag?: string }
+interface LocalPolicy { readonly exactTag?: string }
+type Policy = { readonly mode: 'local-only'; readonly local: LocalPolicy }
   | { readonly mode: 'free-only' | 'billable-consented' };
 const storage = new AsyncLocalStorage<Policy>();
 export const localOnlyPolicy = () => {
   const policy = storage.getStore();
-  return policy?.mode === 'local-only' ? policy : undefined;
+  return policy?.mode === 'local-only' ? policy.local : undefined;
 };
 export const isLocalOnly = (): boolean => localOnlyPolicy() !== undefined;
 export const isFreeOnly = (): boolean => storage.getStore()?.mode === 'free-only';
@@ -74,6 +75,6 @@ export function localOnlyMiddleware(req: Request, res: Response, next: NextFunct
     deny(req, res, 403, 'local_policy_unsupported', 'Fusion is not enabled for restricted inference.'); return;
   }
   const exactTag = !model || lower === 'auto' || lower.startsWith('auto:') ? undefined : model;
-  const policy: Policy = mode === 'local-only' ? { mode, exactTag } : { mode };
+  const policy: Policy = mode === 'local-only' ? { mode, local: Object.freeze({ exactTag }) } : { mode };
   storage.run(Object.freeze(policy), next);
 }
