@@ -1,20 +1,23 @@
 # Opt-in local Windows qualification artifact. Never use the stable release
 # workflow or Store identity for this channel.
 extends: ./electron-builder.yml
-appId: com.freellmapi.experimental
-productName: FreeLLMAPI Experimental
+appId: com.freellmsuraj.desktop
+productName: freellm-suraj
 directories:
   output: dist-experimental
 publish: null
+extraMetadata:
+  name: freellm-suraj
+  version: 1.0.0-experimental.1
 win:
   target:
     - target: nsis
       arch: [x64]
     - target: zip
       arch: [x64]
-  artifactName: "FreeLLMAPI-Experimental-${version}-${arch}.${ext}"
+  artifactName: "freellm-suraj-${version}-${arch}.${ext}"
 nsis:
-  artifactName: "FreeLLMAPI-Experimental-Setup-${version}.${ext}"
-  shortcutName: FreeLLMAPI Experimental
-  uninstallDisplayName: FreeLLMAPI Experimental
+  artifactName: "freellm-suraj-Setup-${version}.${ext}"
+  shortcutName: freellm-suraj
+  uninstallDisplayName: freellm-suraj
   deleteAppDataOnUninstall: false
