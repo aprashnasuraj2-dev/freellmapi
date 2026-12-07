@@ -19,7 +19,7 @@ import {
   reinstateUpstreamRetiredCatalogModel,
 } from './model-state.js';
 import { ensureAllModelsInProfiles } from './profile-models.js';
-import { applyKeylessDefaults } from './keyless-defaults.js';
+import { applyKeylessDefaults, enrollNewExperimentalKeylessChat } from './keyless-defaults.js';
 import { resolveCatalogCapabilities } from '../lib/model-capabilities.js';
 
 // Generative-media modalities are routed into the separate media_models table
@@ -1217,6 +1217,7 @@ export async function syncCatalog(force = false): Promise<SyncResult> {
     const sameAsApplied = applied === catalog.version && getSetting(SETTING_APPLIED_TIER) === catalog.tier;
     if (!sameAsApplied) {
       const counts = applyCatalog(db, catalog);
+      try { enrollNewExperimentalKeylessChat(catalog, db); } catch (err) { console.warn('[keyless] experimental enrollment failed:', (err as Error).message); }
       setSetting(SETTING_APPLIED_VERSION, catalog.version);
       setSetting(SETTING_APPLIED_TIER, catalog.tier);
       // Cache the verified document so boots can re-apply it offline (see
@@ -1235,6 +1236,7 @@ export async function syncCatalog(force = false): Promise<SyncResult> {
       return { ok: true, action: 'applied', version: catalog.version, tier: catalog.tier, counts };
     }
 
+    try { enrollNewExperimentalKeylessChat(catalog, db); } catch (err) { console.warn('[keyless] experimental enrollment failed:', (err as Error).message); }
     setSetting(SETTING_LAST_SYNC_MS, String(Date.now()));
     setSetting(SETTING_LAST_ERROR, '');
     return { ok: true, action: 'up_to_date', version: catalog.version, tier: catalog.tier };
