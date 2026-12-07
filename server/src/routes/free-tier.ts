@@ -1,5 +1,9 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
+import { getAllProviders } from '../providers/index.js';
+import { getSyncState, syncCatalog } from '../services/catalog-sync.js';
+import { availableKeylessProviders, enableAvailableKeylessProviders } from '../services/keyless-defaults.js';
+import { isLoopbackRequest } from '../lib/loopback.js';
 import { getDb } from '../db/index.js';
 import { parseBudget } from '../lib/budget.js';
 import { getActiveProfileId } from '../services/profile-models.js';
@@ -28,6 +32,37 @@ import type { Platform, QuotaMetric } from '@freellmapi/shared/types.js';
  */
 
 export const freeTierRouter = Router();
+
+freeTierRouter.get('/resources', (_req, res) => {
+  const db = getDb();
+  const models = db.prepare("SELECT platform, COUNT(*) AS total, SUM(CASE WHEN enabled=1 THEN 1 ELSE 0 END) AS enabled, SUM(CASE WHEN source='catalog' THEN 1 ELSE 0 END) AS catalogRows FROM models GROUP BY platform").all() as { platform: string; total: number; enabled: number; catalogRows: number }[];
+  const keys = db.prepare("SELECT platform, COUNT(*) AS configured, SUM(CASE WHEN enabled=1 AND activation_required=0 AND status IN ('healthy','unknown') THEN 1 ELSE 0 END) AS usable FROM api_keys GROUP BY platform").all() as { platform: string; configured: number; usable: number }[];
+  const byModel = new Map(models.map(m => [m.platform, m]));
+  const byKey = new Map(keys.map(k => [k.platform, k]));
+  const adapters = getAllProviders().map(p => ({
+    platform: p.platform, name: p.name, keyless: p.keyless,
+    totalModels: byModel.get(p.platform)?.total ?? 0,
+    enabledModels: byModel.get(p.platform)?.enabled ?? 0,
+    catalogModels: byModel.get(p.platform)?.catalogRows ?? 0,
+    configuredKeys: byKey.get(p.platform)?.configured ?? 0,
+    usableKeys: byKey.get(p.platform)?.usable ?? 0,
+  }));
+  const { appliedVersion, appliedTier, lastSyncMs, lastError } = getSyncState();
+  res.setHeader('Cache-Control','no-store');
+  res.json({ adapters, availableKeyless: availableKeylessProviders(db), catalog: { appliedVersion, appliedTier, lastSyncMs, lastError }, notice: 'Catalog membership and configured keys do not prove zero billing or live inference readiness.' });
+});
+let resourceSync = false;
+freeTierRouter.post('/resources/sync', async (req, res) => {
+  if (!isLoopbackRequest(req)) { res.status(403).json({ error: { message: 'Local dashboard required.' } }); return; }
+  if (resourceSync) { res.status(409).json({ error: { message: 'Catalog refresh is already running.' } }); return; }
+  resourceSync = true;
+  try { res.json(await syncCatalog()); }
+  finally { resourceSync = false; }
+});
+freeTierRouter.post('/resources/enable-keyless', (req, res) => {
+  if (!isLoopbackRequest(req)) { res.status(403).json({ error: { message: 'Local dashboard required.' } }); return; }
+  res.json({ enabled: enableAvailableKeylessProviders() });
+});
 
 interface PoolAgg {
   poolKey: string;
