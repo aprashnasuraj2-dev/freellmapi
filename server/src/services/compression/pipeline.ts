@@ -1,4 +1,4 @@
-import { isLocalOnly } from '../../lib/local-only-policy.js';
+import { isRestrictedInference } from '../../lib/local-only-policy.js';
 import crypto from 'node:crypto';
 import type { ChatMessage } from '@freellmapi/shared/types.js';
 import './engines/index.js';
@@ -102,7 +102,7 @@ export function compressRequest(
   const directive = parseCompressionDirective(options.header);
   const originalChars = messageChars(messages);
   const originalEstimate = estimateTokensFromChars(originalChars);
-  let mode = isLocalOnly() ? 'off' as const : options.previewMode ?? resolveCompressionMode(config, directive);
+  let mode = isRestrictedInference() ? 'off' as const : options.previewMode ?? resolveCompressionMode(config, directive);
   const autoTriggered = options.previewMode === undefined
     && mode !== 'off'
     && (directive === 'default' || directive === 'on')
@@ -111,7 +111,7 @@ export function compressRequest(
   if (autoTriggered) mode = 'aggressive';
   if (mode === 'off') {
     const stats = emptyStats(originalChars, started);
-    if (!isLocalOnly() && options.recordStats !== false) recordCompressionStats(mode, stats);
+    if (!isRestrictedInference() && options.recordStats !== false) recordCompressionStats(mode, stats);
     return {
       messages,
       mode,
