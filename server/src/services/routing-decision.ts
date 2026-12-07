@@ -1,4 +1,4 @@
-import { isLocalOnly } from '../lib/local-only-policy.js';
+import { isRestrictedInference } from '../lib/local-only-policy.js';
 import { createHash } from 'crypto';
 import type { ChatMessage, ChatContent } from '@freellmapi/shared/types.js';
 import { getSetting, setSetting } from '../db/index.js';
@@ -172,7 +172,7 @@ function topProbability(answer: unknown, chosen: string): number | undefined {
 /** Ask the decision model which preset fits this request. Never throws: every
  *  failure is a Balanced pick with the reason in `source`. */
 export async function chooseRoutingPreset(messages: readonly ChatMessage[], signal?: AbortSignal): Promise<DecisionPick> {
-  if (isLocalOnly()) return { strategy: 'balanced', source: 'unavailable' };
+  if (isRestrictedInference()) return { strategy: 'balanced', source: 'unavailable' };
   const state = decisionStateFor(messages);
   if (!state) return { strategy: 'balanced', source: 'unavailable' };
 
@@ -231,7 +231,7 @@ export async function applyDecisionRouting(
   // (#1628): don't spend a decision call on it — the alias's axis routes the
   // request whatever the decision model would have said, and the pick would
   // only misreport it in X-FreeLLM-Routing-Strategy.
-  if (isLocalOnly() || getRoutingStrategy() !== 'decision' || opts.pinned || opts.preset) return null;
+  if (isRestrictedInference() || getRoutingStrategy() !== 'decision' || opts.pinned || opts.preset) return null;
   const pick = await chooseRoutingPreset(messages, opts.signal);
   setRequestRoutingStrategy(pick.strategy);
   record(pick);
