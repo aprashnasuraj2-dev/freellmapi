@@ -374,6 +374,45 @@ function tokenCount(
   return memoryTokenCount(`${platform}:${modelId}:${keyId}:${type}`, windowMs, now);
 }
 
+// Official OpenRouter free variants share their own request allowance.
+// A generic provider cap does not establish free-tier entitlement.
+export function isOpenRouterFreeModel(platform: string, modelId: string): boolean {
+  return platform === 'openrouter' && (modelId.endsWith(':free') || modelId === 'openrouter/free');
+}
+
+function openRouterFreeDailyCap(): number {
+  const raw = process.env.OPENROUTER_FREE_DAILY_REQUEST_CAP;
+  const value = raw === undefined ? 50 : Number(raw);
+  // Higher allowance is operator-declared, not verified by this gateway.
+  return Number.isSafeInteger(value) && value >= 1 && value <= 1000 ? value : 50;
+}
+
+function canUseOpenRouterFreePool(accountKeys: readonly number[], now: number): boolean {
+  const dayStart = now - msSinceUtcMidnight(now);
+  const minuteStart = now - MINUTE;
+  const since = Math.min(dayStart, minuteStart);
+  const persisted = withDb(db => db.prepare(`
+    SELECT COALESCE(SUM(CASE WHEN created_at_ms > ? THEN 1 ELSE 0 END), 0) AS daily,
+           COALESCE(SUM(CASE WHEN created_at_ms > ? THEN 1 ELSE 0 END), 0) AS minute
+      FROM rate_limit_usage
+     WHERE platform = 'openrouter' AND kind = 'request'
+       AND (substr(model_id, -5) = ':free' OR model_id = 'openrouter/free')
+       AND key_id IN (${accountKeys.map(() => '?').join(',')})
+       AND created_at_ms > ?
+  `).get(dayStart, minuteStart, ...accountKeys, since) as { daily: number; minute: number });
+  // Do not replace a missing persistent quota ledger with a fresh allowance.
+  if (!persisted) return false;
+  pruneLeases(now);
+  const ids = new Set(accountKeys);
+  let inFlight = 0;
+  for (const lease of leases.values()) {
+    if (ids.has(lease.keyId) && isOpenRouterFreeModel(lease.platform, lease.modelId)) inFlight++;
+  }
+  // Account identity and upstream reset alignment are operator inputs; this
+  // local admission guard uses the existing UTC daily accounting convention.
+  return persisted.daily + inFlight < openRouterFreeDailyCap() && persisted.minute + inFlight < 20;
+}
+
 export function canMakeRequest(
   platform: string,
   modelId: string,
@@ -385,6 +424,7 @@ export function canMakeRequest(
   // happening now, so it belongs to this minute and to today.
   const accountKeys = quotaAccountKeyIds(platform, keyId);
   if (!accountKeys) return false;
+  if (isOpenRouterFreeModel(platform, modelId) && !canUseOpenRouterFreePool(accountKeys, now)) return false;
   const inFlight = accountKeys.reduce((sum, id) => sum + provisionalRequests(platform, modelId, id, now), 0);
   const used = (window: number) => accountKeys.reduce((sum, id) => sum + requestCount(platform, modelId, id, window, now), 0);
 
@@ -885,14 +925,18 @@ function pushMemoryTokens(key: string, windowMs: number, now: number, tokens: nu
   w.tokenTimestamps.push({ ts: now, tokens });
 }
 
-export function recordRequest(platform: string, modelId: string, keyId: number) {
+// Count a settled attempt without clearing any failure/cooldown evidence.
+// OpenRouter's free allowance includes failed attempts.
+export function recordRequestAttempt(platform: string, modelId: string, keyId: number): void {
   const now = Date.now();
-
   if (!recordUsage(platform, modelId, keyId, 'request', 0, now)) {
     pushMemoryRequest(`${platform}:${modelId}:${keyId}:rpm`, MINUTE, now);
     pushMemoryRequest(`${platform}:${modelId}:${keyId}:rpd`, DAY, now);
   }
+}
 
+export function recordRequest(platform: string, modelId: string, keyId: number) {
+  recordRequestAttempt(platform, modelId, keyId);
   clearNullLimitHits(platform, modelId, keyId);
   clearCooldownHits(platform, modelId, keyId);
 }
