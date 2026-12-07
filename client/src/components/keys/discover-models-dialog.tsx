@@ -110,7 +110,7 @@ export function DiscoverModelsDialog({
   const ctx = numCtx.trim() === '' ? undefined : Number(numCtx)
   const canWarm = !!warmModel && Number.isInteger(keep) && keep >= 1 && keep <= 3600
     && (ctx === undefined || (Number.isInteger(ctx) && ctx >= 512 && ctx <= 131072 && warmModel.modelWindow !== undefined && ctx <= warmModel.modelWindow))
-  const warm = useMutation<DiscoveredModel & { generatedTokens: number }>({
+  const warm = useMutation<DiscoveredModel & { generatedTokens: number; generationTokensPerSecond?: number; promptTokensPerSecond?: number; loadDurationNs?: number }>({
     meta: { silenceToast: true },
     mutationFn: () => {
       if (!canWarm || !warmModel) throw new Error('Select a model and valid warm-up settings.')
@@ -297,7 +297,7 @@ export function DiscoverModelsDialog({
             <Button size="sm" variant="outline" disabled={!canWarm || warm.isPending} onClick={() => warm.mutate()}>{warm.isPending ? 'Loading / probing…' : 'Warm up'}</Button>
             {warm.isPending && <Button size="sm" variant="ghost" onClick={() => warmAbort.current?.abort()}>Cancel probe</Button>}
             {warm.isError && <p className="text-destructive">{(warm.error as Error).message}</p>}
-            {warm.data && <p>Probe generated {warm.data.generatedTokens} tokens; active context: {warm.data.runtimeContextWindow ?? 'unknown'}.</p>}
+            {warm.data && <p>Probe generated {warm.data.generatedTokens} tokens; active context: {warm.data.runtimeContextWindow ?? 'unknown'}. {warm.data.generationTokensPerSecond !== undefined && <>Generation: {warm.data.generationTokensPerSecond.toFixed(1)} tokens/s. </>}{warm.data.promptTokensPerSecond !== undefined && <>Prefill: {warm.data.promptTokensPerSecond.toFixed(1)} tokens/s. </>}{warm.data.loadDurationNs !== undefined && <>Load: {(warm.data.loadDurationNs / 1e9).toFixed(2)} s.</>}</p>}
           </div>
         )}
         {register.isError && (
