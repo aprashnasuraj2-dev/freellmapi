@@ -391,6 +391,12 @@ export abstract class BaseProvider {
     };
   }
 
+  /** Transport hook: managed local adapters can enforce an isolated direct path
+   * while preserving the shared timeout and cancellation composition. */
+  protected providerFetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+    return proxyFetch(url, init, this.platform, 'chat', timeoutMs);
+  }
+
   protected async fetchWithTimeout(
     url: string,
     init: RequestInit,
@@ -436,7 +442,7 @@ export abstract class BaseProvider {
     try {
       // requestType='chat' + timeoutMs makes the AbortError message read
       // `<platform>, chat, 15s` for triage from the requests.error column.
-      return await proxyFetch(url, signal ? { ...init, signal } : init, this.platform, 'chat', timeoutMs);
+      return await this.providerFetch(url, signal ? { ...init, signal } : init, timeoutMs);
     } finally {
       if (headerTimer !== undefined) clearTimeout(headerTimer);
     }

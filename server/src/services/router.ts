@@ -39,7 +39,9 @@ import { passesContextWindowFloor } from '../lib/min-context-window.js';
 import { isUnifyEnabled, getModelGroups, resolveRequestedIdForDispatch } from './model-groups.js';
 import { getActiveProfileId } from './profile-models.js';
 import { getClientContext } from '../lib/client-context.js';
-import { customEndpointKeyIds } from './custom-endpoint.js';
+import { customEndpointKeyIds, NO_KEY } from './custom-endpoint.js';
+import { ManagedLocalOllamaProvider } from '../providers/managed-local-ollama.js';
+import { localOllamaPort } from './local-ollama.js';
 import { isDegraded } from './degradation.js';
 import { modelStatsKey, endpointScopeForBaseUrl } from '../lib/endpoint-scope.js';
 import { isToolBenched } from '../lib/tool-capability.js';
@@ -1801,6 +1803,9 @@ function selectKeyForModel(entry: ChainRow, estimatedTokens: number, skipKeys?: 
   const endpointKeyIds = entry.platform === 'custom' && entry.key_id != null
     ? customEndpointKeyIds(db, entry.key_id)
     : null;
+  const managedLocal = entry.platform === 'custom'
+    ? db.prepare('SELECT digest FROM local_ollama_models WHERE model_db_id = ?').get(entry.model_db_id) as { digest: string } | undefined
+    : undefined;
 
   for (let attempt = 0; attempt < keys.length; attempt++) {
     const key = ranked ? ranked[attempt] : keys[idx % keys.length];
@@ -1851,9 +1856,15 @@ function selectKeyForModel(entry: ChainRow, estimatedTokens: number, skipKeys?: 
     // whose account has reached today's neuron cap (services/cloudflare-neurons.ts).
     if (entry.platform === 'cloudflare' && !cloudflareNeuronsAvailable(decryptedKey)) { note('cloudflare-neuron-cap'); continue; }
 
-    const resolvedProvider = entry.platform === 'custom'
-      ? resolveProvider('custom', key.base_url)
-      : provider;
+    if (managedLocal) {
+      let expectedEndpoint: string;
+      try { expectedEndpoint = 'http://127.0.0.1:' + localOllamaPort() + '/v1'; }
+      catch { note('managed-local-port-invalid'); continue; }
+      if (key.base_url !== expectedEndpoint || decryptedKey !== NO_KEY) { note('managed-local-credential-mismatch'); continue; }
+    }
+    const resolvedProvider = managedLocal && key.base_url
+      ? new ManagedLocalOllamaProvider(key.base_url, entry.model_id, managedLocal.digest, estimatedTokens)
+      : entry.platform === 'custom' ? resolveProvider('custom', key.base_url) : provider;
     if (!resolvedProvider) { note('no-resolved-provider'); continue; }
 
     roundRobinIndex.set(rrKey, idx);
