@@ -23,7 +23,7 @@ export function FreeResourcePanel() {
   const active = useRef<AbortController | undefined>(undefined)
   async function refresh(signal: AbortSignal) {
     const [data, status] = await Promise.all([apiFetch<Inventory>('/api/free-tier/resources', {signal}), apiFetch<BrowserStatus>('/api/search/local-browser', {signal})])
-    setInventory(data); setBrowser(status)
+    if (!signal.aborted) { setInventory(data); setBrowser(status) }
   }
   async function run(fn: (signal:AbortSignal)=>Promise<void>) {
     if (active.current) return
@@ -36,6 +36,7 @@ export function FreeResourcePanel() {
   }
   useEffect(() => {
     if (experimental && open) void run(refresh)
+    else setBusy(false)
     return () => { active.current?.abort(); active.current = undefined }
   }, [experimental, open])
   if (!experimental) return null
@@ -53,9 +54,11 @@ export function FreeResourcePanel() {
         <div className="rounded border p-2"><strong>{providers.filter(p=>p.usableKeys>0 && p.enabledModels>0).length}</strong> configured chat platforms</div>
       </div>
       <p className="text-xs">Catalog: {inventory?.catalog.appliedVersion ?? 'not loaded'} · {inventory?.catalog.appliedTier ?? 'unknown tier'}</p>
+      {inventory?.catalog.lastSyncMs ? <p className="text-xs">Last successful sync: {new Date(inventory.catalog.lastSyncMs).toLocaleString()}</p> : null}
+      {inventory?.catalog.lastError && <p className="text-xs text-destructive">Last sync error: {inventory.catalog.lastError}</p>}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" disabled={busy} onClick={()=>void run(refresh)}>Refresh inventory</Button>
-        <Button size="sm" variant="outline" disabled={busy} onClick={()=>void run(async signal=>{ await apiFetch('/api/free-tier/resources/sync',{method:'POST',signal}); await refresh(signal) })}>Sync catalog</Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={()=>void run(async signal=>{ const result = await apiFetch<{ok:boolean;detail?:string}>('/api/free-tier/resources/sync',{method:'POST',signal}); await refresh(signal); if (!result.ok) throw Error(result.detail ?? 'Catalog sync failed') })}>Sync catalog</Button>
         <Button size="sm" variant="outline" disabled={busy || !inventory?.availableKeyless.length} onClick={()=>void run(async signal=>{await apiFetch('/api/free-tier/resources/enable-keyless',{method:'POST',signal}); await refresh(signal)})}>Enable {inventory?.availableKeyless.length ?? 0} available keyless providers</Button>
       </div>
       <input className="w-full rounded border bg-background p-2 text-xs" placeholder="Filter providers" value={filter} onChange={e=>setFilter(e.target.value)}/>
