@@ -141,5 +141,7 @@ if (process.argv.includes('--freeapi-experimental')) {
     launcher: () => ipcRenderer.invoke('freeapi:suraj-launcher'),
     awakeStart: () => ipcRenderer.invoke('freeapi:suraj-awake-start'),
     awakeStop: () => ipcRenderer.invoke('freeapi:suraj-awake-stop'),
+    chooseBrowser: () => ipcRenderer.invoke('freeapi:suraj-browser-choose'),
+    setSearchPort: (port: number | null) => ipcRenderer.invoke('freeapi:suraj-search-port', port),
   });
 }
