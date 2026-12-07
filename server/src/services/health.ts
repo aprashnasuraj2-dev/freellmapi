@@ -279,10 +279,27 @@ export function visibleHealthError(platform: string, baseUrl: string | null | un
   return resolveProvider(platform as Platform, baseUrl)?.supportsKeyValidation === false ? null : lastError;
 }
 
+// Async checks are evidence about a specific credential and transport, not
+// a stable database row ID. A late response must not mutate its replacement.
+function currentHealthIdentity(db: ReturnType<typeof getDb>, row: {
+  id: number; platform: string; base_url: string | null; encrypted_key: string; iv: string; auth_tag: string;
+  enabled: number; activation_required: number; proxy_encrypted?: string | null; proxy_iv?: string | null; proxy_auth_tag?: string | null;
+}): boolean {
+  if (getDb() !== db) return false;
+  const current = db.prepare('SELECT * FROM api_keys WHERE id = ?').get(row.id) as typeof row | undefined;
+  return !!current && current.platform === row.platform && current.base_url === row.base_url
+    && current.encrypted_key === row.encrypted_key && current.iv === row.iv && current.auth_tag === row.auth_tag
+    && current.enabled === row.enabled && current.activation_required === row.activation_required
+    && current.proxy_encrypted === row.proxy_encrypted && current.proxy_iv === row.proxy_iv
+    && current.proxy_auth_tag === row.proxy_auth_tag;
+}
+
 export async function checkKeyHealth(keyId: number): Promise<KeyStatus> {
   const db = getDb();
   const row = db.prepare('SELECT * FROM api_keys WHERE id = ?').get(keyId) as any;
   if (!row) return 'error';
+  // Staged keys are checked via the explicit metadata-only official route.
+  if (row.activation_required === 1) return row.status as KeyStatus;
 
   const provider = resolveProvider(row.platform as Platform, row.base_url);
   if (!provider) return 'error';
@@ -310,6 +327,7 @@ export async function checkKeyHealth(keyId: number): Promise<KeyStatus> {
       endpoint: 'models',
       origin: 'health',
     }));
+    if (!currentHealthIdentity(db, row)) return 'error';
     const isValid = typeof validation === 'boolean' ? validation : validation.valid;
     const lastError = isValid
       ? null
@@ -372,6 +390,7 @@ export async function checkKeyHealth(keyId: number): Promise<KeyStatus> {
     // and shows the reason on the key.
     if (isValid && row.platform === 'custom') {
       const probe = await withKeyProxy(decryptProxyUrl(row), () => probeCustomDecisionEndpoint(keyId, apiKey, row.base_url));
+      if (!currentHealthIdentity(db, row)) return 'error';
       if (probe.checked && probe.error) {
         const decisionError = sanitizeProviderErrorMessage(probe.error);
         if (probe.decisionOnly) {
@@ -390,6 +409,7 @@ export async function checkKeyHealth(keyId: number): Promise<KeyStatus> {
 
     return status;
   } catch (err: any) {
+    if (!currentHealthIdentity(db, row)) return 'error';
     // Transport errors (DNS/timeout/TLS) — provider unreachable, not necessarily
     // a bad key. Mark status='error' but do NOT increment failure counter — auto-
     // disable is reserved for confirmed 401/403 (returned by validateKey as false).
@@ -467,6 +487,7 @@ export async function probeKeyValidity(keyId: number): Promise<KeyProbeOutcome> 
       endpoint: 'models',
       origin: 'probe',
     }));
+    if (!currentHealthIdentity(db, row)) return 'error';
     const isValid = typeof validation === 'boolean' ? validation : validation.valid;
     return isValid ? 'valid' : 'invalid';
   } catch {
