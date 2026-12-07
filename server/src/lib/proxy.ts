@@ -1,5 +1,6 @@
 import { withGatewayDeadlineSignal, throwIfGatewayTotalExpired } from './gateway-deadline.js';
-import { isLocalOnly } from './local-only-policy.js';
+import { configuredCostPolicy, hasBillableConsent, isFreeOnly, isLocalOnly } from './local-only-policy.js';
+import { guardCostTransport } from './cost-admission.js';
 import http from 'http';
 import https from 'https';
 import { execFileSync } from 'node:child_process';
@@ -855,6 +856,12 @@ export async function proxyFetch(
   // Managed local inference has its own direct transport. All generic
   // provider fetches, including unchecked loopback and proxies, are denied.
   if (isLocalOnly()) throw Object.assign(new Error('Generic provider transport denied by local-only policy.'), { status: 403, code: 'local_policy_denied' });
+  // Fetch relays can rewrite request payloads; the strict wire price ceiling
+  // is meaningful only through a direct or ordinary TLS tunnel transport.
+  if ((isFreeOnly() || (configuredCostPolicy() !== 'legacy' && !hasBillableConsent())) && _proxyMode === 'fetch-relay' && _proxyUrl) {
+    throw Object.assign(new Error('Fetch relay denied by spending policy.'), { status: 403, code: 'cost_policy_denied' });
+  }
+  init = guardCostTransport(url, init, platform);
   try {
     // SSRF guard (#440): 'custom' is the only platform whose target URL is
     // user-supplied (base_url on the api_keys row), so it is re-assessed on
@@ -921,6 +928,9 @@ function proxyRequiredError(platform: string | undefined, reason: string): Error
  * Lazy import also keeps undici out of the ordinary startup path. */
 export async function openProviderWebSocket(url: string, platform: string, options: { protocols?: string[]; headers?: Record<string, string> } = {}): Promise<import('undici').WebSocket> {
   if (isLocalOnly()) throw Object.assign(new Error('WebSocket transport denied by local-only policy.'), { status: 403, code: 'local_policy_denied' });
+  if (isFreeOnly() || (configuredCostPolicy() !== 'legacy' && !hasBillableConsent())) {
+    throw Object.assign(new Error('WebSocket transport denied by spending policy.'), { status: 403, code: 'cost_policy_denied' });
+  }
   if (!_initialized) applyProxyUrl('');
   const perKey = perKeyProxyStore.getStore() ?? '';
   let dispatcher: unknown;
