@@ -5,6 +5,9 @@ import type { GpuRecoveryState } from './gpu-recovery.js';
 
 export interface DesktopConfig {
   port?: number;
+  // Experimental public browsing and operator-owned local search.
+  obscuraExecutable?: string;
+  searxngPort?: number;
   theme?: 'dark' | 'light' | 'system';
   // BCP-47 locale mirrored from the dashboard (en, zh-CN, fr, es, pt-BR).
   locale?: string;
