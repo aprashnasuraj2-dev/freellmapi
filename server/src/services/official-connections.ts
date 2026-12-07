@@ -138,7 +138,7 @@ export async function probeOfficialConnection(provider: OfficialProvider, secret
     }
     const deadline = AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]);
     const response = provider === 'deepseek' ? await dependencies.fetchBalance(secret, deadline)
-      : await (dependencies.fetchMetadata ?? defaults.fetchMetadata!)(provider, secret, deadline);
+      : await (dependencies.fetchMetadata ? dependencies.fetchMetadata(provider, secret, deadline) : Promise.reject(new Error('Metadata transport unavailable')));
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       const status = response.status;
@@ -246,6 +246,8 @@ export async function previewOpenRouterCatalog(secret: string, signal?: AbortSig
     throw new Error('Catalog request failed');
   }
   const parsed = parseOpenRouterPriceCatalog(await boundedJson(response, 4 * 1024 * 1024));
+  // A malicious or broken upstream must not echo the credential as a model ID.
+  parsed.models = parsed.models.filter(row => !secret || !row.id.includes(secret));
   deadline.throwIfAborted();
   return { provider: 'openrouter', source: catalogUrl, checkedAt: new Date().toISOString(),
     ...parsed, inferencePermission: 'unverified', freeEligibility: 'unknown' };

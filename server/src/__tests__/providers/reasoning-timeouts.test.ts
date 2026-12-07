@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { resolveProvider } from '../../providers/index.js';
 import { CloudflareProvider } from '../../providers/cloudflare.js';
+import { OpenAICompatProvider } from '../../providers/openai-compat.js';
 
 // Regression guard for the 2026-07-11 live-sweep finding: platforms hosting
 // hidden-reasoning or buffered non-streaming models (zhipu glm-4.7-flash 41s
@@ -63,5 +64,42 @@ describe('reasoning-model chat timeouts', () => {
 
     expect(delays).toContain(200_000);
     expect(delays).not.toContain(15_000);
+  });
+});
+
+
+describe('provider cancellation composition', () => {
+  class FixtureProvider extends OpenAICompatProvider {
+    constructor() { super({ platform: 'custom', name: 'fixture', baseUrl: 'http://127.0.0.1:1/v1' }); }
+    run(initSignal?: AbortSignal, optionSignal?: AbortSignal, timeout = 60_000) {
+      return this.fetchWithTimeout('http://127.0.0.1:1/v1/chat/completions', { signal: initSignal }, timeout, { signal: optionSignal });
+    }
+    protected override providerFetch(_url: string, init: RequestInit): Promise<Response> {
+      const signal = init.signal;
+      if (signal?.aborted) return Promise.reject(signal.reason);
+      return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+  }
+  it.each([0, 60_000])('preserves init.signal with a %dms provider timeout', async timeout => {
+    const source = new AbortController();
+    const other = new AbortController();
+    const reason = new Error('caller cancelled');
+    const running = new FixtureProvider().run(source.signal, other.signal, timeout);
+    source.abort(reason);
+    await expect(running).rejects.toBe(reason);
+  });
+  it('also preserves the per-attempt cancellation reason', async () => {
+    const source = new AbortController();
+    const attempt = new AbortController();
+    const reason = new Error('attempt cancelled');
+    const running = new FixtureProvider().run(source.signal, attempt.signal);
+    attempt.abort(reason);
+    await expect(running).rejects.toBe(reason);
+  });
+  it('handles pre-aborted caller signals without waiting for a header timeout', async () => {
+    const source = new AbortController();
+    const reason = new Error('pre-cancelled');
+    source.abort(reason);
+    await expect(new FixtureProvider().run(source.signal)).rejects.toBe(reason);
   });
 });

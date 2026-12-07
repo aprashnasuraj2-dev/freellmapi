@@ -116,10 +116,11 @@ describe('OpenRouter catalog pricing preview', () => {
     expect(() => parseOpenRouterPriceCatalog({ error: secret })).toThrow('Catalog is not a model list');
   });
   it('does not infer account permission or free eligibility from a zero catalog price', async () => {
-    const request = vi.fn(async () => Response.json({ data: [model('fixture/zero', zero)] }));
+    const request = vi.fn(async () => Response.json({ data: [model('fixture/zero', zero), model('fixture/' + secret, zero)] }));
     const result = await previewOpenRouterCatalog(secret, undefined, request);
     expect(result).toMatchObject({ provider: 'openrouter', inferencePermission: 'unverified', freeEligibility: 'unknown',
       models: [expect.objectContaining({ pricing: 'advertised_zero' })] });
+    expect(JSON.stringify(result)).not.toContain(secret);
     const controller = new AbortController();
     controller.abort();
     request.mockClear();

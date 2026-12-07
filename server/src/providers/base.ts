@@ -407,9 +407,12 @@ export abstract class BaseProvider {
     fetchOpts?: ProviderFetchOptions,
   ): Promise<Response> {
     const signals: AbortSignal[] = [];
-    if (fetchOpts?.signal) signals.push(fetchOpts.signal);
+    // Both caller-supplied signals must survive provider-specific timers,
+    // even when the optional gateway-wide total deadline is disabled.
+    if (init.signal) signals.push(init.signal);
+    if (fetchOpts?.signal && fetchOpts.signal !== init.signal) signals.push(fetchOpts.signal);
     if (currentGatewayDeadline()?.totalMs) {
-      const totalSignal = withGatewayDeadlineSignal(init.signal);
+      const totalSignal = withGatewayDeadlineSignal();
       if (totalSignal) signals.push(totalSignal);
       throwIfGatewayTotalExpired();
     }
