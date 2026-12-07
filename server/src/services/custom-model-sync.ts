@@ -112,6 +112,12 @@ export async function runCustomModelSync(db: Db): Promise<CustomModelSyncResult>
         // Free-only policy (#746): when FREE_PATTERNS is configured, a model
         // that matches none of the known-free patterns is presumably paid and
         // is skipped rather than silently registered.
+        // Automatic enrollment is not dispatch admission. Explicitly paid
+        // rows stay visible to manual discovery but are not silently enrolled.
+        if (process.env.FREELLMAPI_EXPERIMENTAL_CHANNEL === 'freellm-suraj' && model.priceNote !== undefined && model.isFree !== true) {
+          result.paidSkipped += 1;
+          continue;
+        }
         if (freePatterns.length > 0 && !freePatterns.some(p => patternMatches(p, model.id))) {
           result.paidSkipped += 1;
           continue;
