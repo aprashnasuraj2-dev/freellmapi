@@ -152,6 +152,22 @@ describe('Keys API', () => {
     expect(state()).toEqual({ enabled: 1, activation_required: 0 });
   });
 
+  it('does not create an enabled duplicate when importing a staged credential', async () => {
+    const stage = await request(app, 'POST', '/api/keys/official-connections/stage', { provider: 'groq', key: 'fixture-staged-import' });
+    expect(stage.status).toBe(201);
+    const imported = await multipartRequest(app, '/api/keys/import', 'file', [
+      { filename: 'keys.env', content: 'GROQ_API_KEY=fixture-staged-import' },
+    ]);
+    expect(imported.status).toBe(200);
+    expect(imported.body.imported).toBe(0);
+    const selected = await request(app, 'POST', '/api/keys/import-selected', {
+      keys: [{ keyName: 'GROQ_API_KEY', keyValue: 'fixture-staged-import', platform: 'groq' }],
+    });
+    expect(selected.status).toBe(200);
+    expect(selected.body.imported).toBe(0);
+    expect(getDb().prepare('SELECT enabled, activation_required FROM api_keys').all()).toEqual([{ enabled: 0, activation_required: 1 }]);
+  });
+
   it('invalidates old credential evidence transactionally while retaining quota history and usage', async () => {
     const db = getDb();
     const stage = await request(app, 'POST', '/api/keys/official-connections/stage', { provider: 'openrouter', key: 'fixture-old' });
