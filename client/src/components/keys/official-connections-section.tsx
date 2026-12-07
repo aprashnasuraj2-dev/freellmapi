@@ -15,6 +15,7 @@ interface Account {
   provider: Provider['id']
   enabled: boolean
   storedHealth: string
+  activationRequired?: boolean
 }
 interface Inventory { providers: Provider[]; accounts: Account[] }
 interface CatalogPreview {
@@ -47,7 +48,7 @@ export function OfficialConnectionsSection({ onAddProvider }: { onAddProvider: (
     setStageMessage('')
     try {
       const result = await apiFetch<{ enabled: boolean; created: boolean }>('/api/keys/official-connections/stage', { method: 'POST', body: JSON.stringify({ provider, key: stagedKey }) })
-      setStageMessage(result.created ? 'Credential saved disabled. Check metadata before activating in the provider list.' : result.enabled ? 'Credential already exists and is enabled. No changes made.' : 'Credential already exists disabled. No changes made.')
+      setStageMessage(result.created ? 'Credential staged. Check metadata, then enable this individual key. Bulk enable will leave it disabled.' : result.enabled ? 'Credential already exists and is enabled. No changes made.' : 'Credential already exists disabled. No changes made.')
       setStagedKey('')
       setStagingProvider(null)
       await Promise.all(['keys', 'health', 'fallback', 'keys-providers'].map(key => queryClient.invalidateQueries({ queryKey: [key] })))
@@ -94,7 +95,7 @@ export function OfficialConnectionsSection({ onAddProvider }: { onAddProvider: (
             {(query.data.accounts ?? []).filter(account => account.provider === provider.id).map(account => (
               <div className="border-t pt-2 space-y-1" key={account.keyId}>
                 <div className="flex items-center justify-between gap-2">
-                  <span>Credential #{account.keyId} · {account.enabled ? account.storedHealth : 'disabled'}</span>
+                  <span>Credential #{account.keyId} · {account.activationRequired ? 'staged · individual activation required' : account.enabled ? account.storedHealth : 'disabled'}</span>
                   <Button type="button" size="sm" variant="outline" disabled={probe.isPending || catalog.isPending}
                     onClick={() => probe.mutate(account.keyId)}>
                     {probe.isPending && probe.variables === account.keyId ? 'Checking…' : 'Check account'}
