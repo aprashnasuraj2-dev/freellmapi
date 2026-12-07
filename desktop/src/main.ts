@@ -301,6 +301,7 @@ if (!app.requestSingleInstanceLock()) {
       // admission prerequisite. Explicitly configured optional policies remain opt-in.
       process.env.FREELLMAPI_COST_POLICY ??= 'legacy';
       process.env.FREELLMAPI_EXPERIMENTAL_CHANNEL = 'freellm-suraj';
+      process.env.FREELLMAPI_OBSCURA_PATH ??= path.join(app.getPath('userData'), 'obscura', process.platform === 'win32' ? 'obscura.exe' : 'obscura');
       // A long agent session consists of bounded individual requests. Avoid
       // disabling timeouts or extending them indefinitely on provider failure.
       process.env.STRICT_FALLBACK_DEADLINE ??= '1';
