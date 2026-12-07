@@ -451,6 +451,7 @@ export function __resetMemoryForTests(): void {
  * disk). A hit bumps the entry's hit_count and moves it to most-recently-used.
  */
 export function getCachedResponse(cacheKey: string, now = Date.now()): CachedResponse | null {
+  if (isLocalOnly()) return null;
   const entry = store.get(cacheKey);
   if (!entry) {
     lookupMisses += 1;
@@ -503,6 +504,7 @@ export function getCachedResponse(cacheKey: string, now = Date.now()): CachedRes
  * to in-memory-only, exactly as before.
  */
 export function storeCachedResponse(cacheKey: string, input: StoreInput, now = Date.now()): void {
+  if (isLocalOnly()) return;
   // Reject bodies that can't be JSON-serialized; a hit must be replayable.
   let bodyJson: string;
   try {
@@ -666,6 +668,7 @@ export interface StoreStreamInput {
  * dashboard's hit rate, so streaming traffic is not invisible there.
  */
 export function getCachedStreamResponse(cacheKey: string, now = Date.now()): CachedStreamResponse | null {
+  if (isLocalOnly()) return null;
   const entry = streamStore.get(cacheKey);
   if (!entry) {
     lookupMisses += 1;
@@ -702,6 +705,7 @@ export function getCachedStreamResponse(cacheKey: string, now = Date.now()): Cac
  * entry shares the JSON store's entry cap.
  */
 export function storeCachedStreamResponse(cacheKey: string, input: StoreStreamInput, now = Date.now()): void {
+  if (isLocalOnly()) return;
   if (!Array.isArray(input.frames) || input.frames.length === 0) return;
   const sse = input.frames.join('');
   if (sse.length === 0 || Buffer.byteLength(sse) > STREAM_CACHE_MAX_BYTES) return;

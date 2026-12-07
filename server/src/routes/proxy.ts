@@ -2567,7 +2567,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   // are deliberate client choices; injecting "you are taking over" there would
   // be semantically wrong.
   const isAutoRouted = !requestedModel || isAutoModel(requestedModel);
-  const handoffMode = isAutoRouted ? getContextHandoffMode() : ('off' as const);
+  const handoffMode = isAutoRouted && !isLocalOnly() ? getContextHandoffMode() : ('off' as const);
   const rawSessionKey = handoffMode !== 'off' ? getSessionKey(sessionMessages, sessionIdHeader, strategyKey) : '';
   const sessionKey = callerScopedSessionKey(auth, rawSessionKey);
   if (handoffMode !== 'off' && sessionKey) {

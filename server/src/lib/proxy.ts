@@ -917,6 +917,7 @@ function proxyRequiredError(platform: string | undefined, reason: string): Error
  * fail explicitly instead of silently leaking a credential on a direct path.
  * Lazy import also keeps undici out of the ordinary startup path. */
 export async function openProviderWebSocket(url: string, platform: string, options: { protocols?: string[]; headers?: Record<string, string> } = {}): Promise<import('undici').WebSocket> {
+  if (isLocalOnly()) throw Object.assign(new Error('WebSocket transport denied by local-only policy.'), { status: 403, code: 'local_policy_denied' });
   if (!_initialized) applyProxyUrl('');
   const perKey = perKeyProxyStore.getStore() ?? '';
   let dispatcher: unknown;

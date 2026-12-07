@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../lib/local-only-policy.js';
 import { z } from 'zod';
 import type { ChatMessage, ChatCompletionChoice, ChatCompletionResponse, ChatToolCall, TokenUsage } from '@freellmapi/shared/types.js';
 import {
@@ -720,6 +721,7 @@ export async function runFusion(params: {
   hooks?: FusionHooks;
   vision?: boolean;
 }): Promise<FusionResult> {
+  if (isLocalOnly()) throw new FusionError('Fusion is not enabled for local-only inference.', 403);
   const { messages, options, estimatedTokens, hooks, vision = false } = params;
   // Apply the dashboard-saved default; the request's inline fusion field (if
   // any) has already-merged precedence field-by-field.
