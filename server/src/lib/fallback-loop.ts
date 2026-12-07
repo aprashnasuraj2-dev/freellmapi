@@ -1750,11 +1750,17 @@ export async function runFallbackLoop(hooks: FallbackHooks): Promise<void> {
 async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace): Promise<void> {
   const maxRetries = hooks.maxRetries ?? FALLBACK_MAX_RETRIES;
   const baseBudgetMs = hooks.timeBudgetMs ?? getFallbackTimeBudgetMs();
+  // Opt-in first-response deadline: no adaptive extension or exempt attempts.
+  // Only surfaces that supply an upstream abort hook can enforce this mode.
+  const strictDeadline = process.env.STRICT_FALLBACK_DEADLINE?.trim() === '1'
+    && baseBudgetMs > 0 && !!hooks.abortInFlight;
+  const monotonicStart = performance.now();
   // #1960 silent-window cap: streaming surfaces that can abort an attempt.
   const attemptSilentMs = hooks.streaming && hooks.abortInFlight
     ? Math.max(0, hooks.attemptSilentMs ?? getAttemptSilentMs())
     : 0;
   const startedAt = Date.now();
+  const elapsedBudgetMs = () => strictDeadline ? performance.now() - monotonicStart : Date.now() - startedAt;
   const attempts: AttemptRecord[] = hooks.attemptLog ?? [];
   const keyOrdinals = new Map<string, number>();
   const keyOrdinal = (route: RouteResult): number => {
@@ -1767,6 +1773,10 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     return ord;
   };
   let lastError: any = null;
+  const deadlineExhaustion = (budgetMs: number): ExhaustionBody => strictDeadline
+    ? { kind: 'upstream', status: 504, type: 'provider_error', code: 'gateway_deadline_exceeded',
+        message: `Gateway first-response deadline (${budgetMs}ms) exceeded before completion or stream commit.` }
+    : exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs });
 
   const annotateBlock = (body: ExhaustionBody, diag?: readonly string[]): ExhaustionBody => {
     const result = blockCause({
@@ -1818,15 +1828,20 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       return;
     }
 
+    if (strictDeadline && elapsedBudgetMs() >= baseBudgetMs) {
+      onExhausted(deadlineExhaustion(baseBudgetMs), { attempts, timedOut: true });
+      return;
+    }
+
     let route: RouteResult;
     try {
       route = hooks.route(attempt);
     } catch (routeErr) {
       // With no candidate to supply an endpoint-specific allowance, retain
       // the original timeout diagnosis when the base budget is already spent.
-      if (attempt > 1 && baseBudgetMs > 0 && Date.now() - startedAt >= baseBudgetMs) {
+      if ((strictDeadline || attempt > 1) && baseBudgetMs > 0 && elapsedBudgetMs() >= baseBudgetMs) {
         onExhausted(
-          exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs: baseBudgetMs }),
+          deadlineExhaustion(baseBudgetMs),
           { attempts, timedOut: true },
         );
         return;
@@ -1882,14 +1897,14 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     // still have time even after the base budget has expired. Recompute from
     // the base for every candidate so its allowance cannot leak to a faster
     // endpoint later in the ladder. The clock still starts at loop entry.
-    const budgetMs = attempt > 1
+    const budgetMs = !strictDeadline && attempt > 1
       ? getEndpointTimeBudgetMs(baseBudgetMs, route.platform, route.endpointScope)
       : baseBudgetMs;
     // Attempt 0 and the first retry remain exempt (#751). Routing reserves a
     // lease, so even a candidate rejected here must pass through finally.
-    if (attempt > 1 && budgetMs > 0 && Date.now() - startedAt >= budgetMs) {
+    if ((strictDeadline || attempt > 1) && budgetMs > 0 && elapsedBudgetMs() >= budgetMs) {
       onExhausted(
-        exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs }),
+        deadlineExhaustion(budgetMs),
         { attempts, timedOut: true },
       );
       return;
@@ -1947,8 +1962,8 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       }
       settleSilentCap();
     };
-    if (attempt > 1 && budgetMs > 0 && hooks.abortInFlight) {
-      const remaining = budgetMs - (Date.now() - startedAt);
+    if ((strictDeadline || attempt > 1) && budgetMs > 0 && hooks.abortInFlight) {
+      const remaining = budgetMs - elapsedBudgetMs();
       if (remaining > 0) {
         hedgeTimer = setTimeout(() => {
           hedgeTimer = undefined;
@@ -1975,7 +1990,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
           silentSettled = true;
           return;
         }
-        const remaining = hedgeTimer ? budgetMs - (Date.now() - startedAt) : Infinity;
+        const remaining = hedgeTimer ? budgetMs - elapsedBudgetMs() : Infinity;
         if (attemptSilentMs >= remaining) {
           silentSettled = true;
           return;
@@ -2071,7 +2086,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
         }
         console.log(`[FallbackLoop] retry time budget expired mid-attempt on ${route.platform}/${route.modelId} after ${(elapsedMs / 1000).toFixed(1)}s — rendering timedOut exhaustion ${ownedWholeBudget ? `and benching the route (silent for the whole ${budgetMs}ms budget)` : 'without benching'}`);
         onExhausted(
-          exhaustedRetryError(lastError, maxRetries, { attempts, timedOut: true, budgetMs }),
+          deadlineExhaustion(budgetMs),
           { attempts, timedOut: true },
         );
         traceAttempt('timeout', err);
@@ -2158,6 +2173,10 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     }
   }
 
+  if (strictDeadline && elapsedBudgetMs() >= baseBudgetMs) {
+    onExhausted(deadlineExhaustion(baseBudgetMs), { attempts, timedOut: true });
+    return;
+  }
   onExhausted(
     exhaustedRetryError(lastError, maxRetries, { attempts }),
     { attempts, timedOut: false },

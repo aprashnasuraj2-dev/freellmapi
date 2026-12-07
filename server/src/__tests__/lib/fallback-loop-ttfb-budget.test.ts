@@ -104,6 +104,7 @@ describe('endpoint TTFB-aware fallback budget (#1262)', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.stubEnv('TTFB_BUDGET_DISABLED', '');
+    vi.stubEnv('STRICT_FALLBACK_DEADLINE', '0');
     vi.stubEnv('TTFB_BUDGET_MIN_SAMPLES', '1');
     vi.stubEnv('SLOW_ENDPOINT_BUFFER_MS', '10000');
     vi.stubEnv('TTFB_BUDGET_WINDOW_MS', '604800000');
@@ -121,6 +122,46 @@ describe('endpoint TTFB-aware fallback budget (#1262)', () => {
     vi.restoreAllMocks();
     resetLeases();
     invalidateTtfbBudgetCache();
+  });
+
+  it('strict mode aborts the first stalled attempt at the declared deadline and releases its lease', async () => {
+    vi.stubEnv('STRICT_FALLBACK_DEADLINE', '1');
+    const { hooks, routed } = scenario([{ platform: 'first', delayMs: 0, result: 'stalled' }], { timeBudgetMs: 1000 });
+    const run = runFallbackLoop(hooks);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(hooks.abortInFlight).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await run;
+    expect(hooks.abortInFlight).toHaveBeenCalledTimes(1);
+    expect(hooks.onExhausted).toHaveBeenCalledWith(expect.objectContaining({ status: 504, code: 'gateway_deadline_exceeded' }), expect.objectContaining({ timedOut: true }));
+    expectReleased(routed);
+  });
+
+  it('strict mode gives the second attempt only the remaining budget', async () => {
+    vi.stubEnv('STRICT_FALLBACK_DEADLINE', '1');
+    const { hooks, routed } = scenario([
+      { platform: 'first', delayMs: 600, result: 'retry' },
+      { platform: 'second', delayMs: 0, result: 'stalled' },
+    ], { timeBudgetMs: 1000 });
+    const run = runFallbackLoop(hooks);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(hooks.abortInFlight).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await run;
+    expect(hooks.dispatch).toHaveBeenCalledTimes(2);
+    expect(hooks.onExhausted).toHaveBeenCalledWith(expect.objectContaining({ status: 504 }), expect.objectContaining({ timedOut: true }));
+    expectReleased(routed);
+  });
+
+  it('strict first-response budget does not truncate a committed stream', async () => {
+    vi.stubEnv('STRICT_FALLBACK_DEADLINE', '1');
+    const { hooks, routed } = scenario([{ platform: 'first', delayMs: 100, result: 'stream' }], { timeBudgetMs: 1000 });
+    const run = runFallbackLoop(hooks);
+    await vi.advanceTimersByTimeAsync(101_000);
+    await run;
+    expect(hooks.abortInFlight).not.toHaveBeenCalled();
+    expect(hooks.onExhausted).not.toHaveBeenCalled();
+    expectReleased(routed);
   });
 
   it('lets a historically slow endpoint respond after the original 45s deadline', async () => {
