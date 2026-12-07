@@ -1,4 +1,4 @@
-import { isLocalOnly } from './local-only-policy.js';
+import { isRestrictedInference } from './local-only-policy.js';
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
 import { runSearch, SearchError, searchAvailable } from '../services/search.js';
@@ -41,7 +41,7 @@ const EXTRACT_CHARS = 1_200;
  *  check /v1/search routes with, so agents' web search only switches on when a
  *  search can actually run. */
 export function hasSearchCapability(): boolean {
-  if (isLocalOnly()) return false;
+  if (isRestrictedInference()) return false;
   try {
     return searchAvailable();
   } catch {
@@ -110,7 +110,7 @@ function scopedQuery(query: string, filter: DomainFilter): string {
 /** Run one search on behalf of an agent. Never throws: failures become the
  *  protocol's in-band error result so the model can carry on without it. */
 export async function performWebSearch(rawQuery: unknown, filter: DomainFilter = {}): Promise<WebSearchOutcome> {
-  if (isLocalOnly()) return { ok: false, query: '', errorCode: 'unavailable', message: 'Web search denied by local-only policy.' };
+  if (isRestrictedInference()) return { ok: false, query: '', errorCode: 'unavailable', message: 'Web search denied by local-only policy.' };
   const query = typeof rawQuery === 'string' ? rawQuery.trim() : '';
   if (!query) return { ok: false, query: '', errorCode: 'invalid_tool_input', message: 'missing query' };
   if (query.length > MAX_QUERY_CHARS) return { ok: false, query, errorCode: 'query_too_long', message: 'query too long' };
