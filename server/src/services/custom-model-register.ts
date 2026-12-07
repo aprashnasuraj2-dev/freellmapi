@@ -20,6 +20,8 @@ export interface CustomModelEntry {
   displayName: string | null;
   supportsTools?: boolean;
   supportsVision?: boolean;
+  /** Advertised or operator-supplied context ceiling, not a runtime allocation. */
+  contextWindow?: number;
   monthlyTokenBudget?: string;
   tpdLimit?: number | null;
 }
@@ -94,7 +96,7 @@ export function registerCustomChatModels(
   const seed = customModelSeed(db);
 
   const registered: RegisteredCustomModel[] = [];
-  for (const { modelId, displayName, supportsTools, supportsVision, monthlyTokenBudget, tpdLimit } of entries) {
+  for (const { modelId, displayName, supportsTools, supportsVision, contextWindow, monthlyTokenBudget, tpdLimit } of entries) {
     // #926: this is an EXPLICIT registration (POST /custom, bulk importer or
     // the dashboard's "Fetch models" submit), so it overrides a previous
     // deletion. The scheduled sync never reaches this loop for a tombstoned
@@ -108,6 +110,7 @@ export function registerCustomChatModels(
     const bindKeyId = bound?.key_id != null && endpointKeyIds.has(bound.key_id) ? bound.key_id : keyId;
     const toolsParam = supportsTools === undefined ? null : (supportsTools ? 1 : 0);
     const visionParam = supportsVision === undefined ? null : (supportsVision ? 1 : 0);
+    const contextParam = typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0 ? contextWindow : null;
     const budgetParam = monthlyTokenBudget?.trim() ? monthlyTokenBudget.trim() : null;
     const tpdParam = tpdLimit != null && tpdLimit > 0 ? tpdLimit : null;
     // The seed applies on INSERT only: DO UPDATE deliberately leaves the rank
@@ -119,7 +122,7 @@ export function registerCustomChatModels(
          rpm_limit, rpd_limit, tpm_limit, tpd_limit, monthly_token_budget, context_window, enabled, key_id,
          supports_tools, supports_vision, source, endpoint_scope)
       VALUES ('custom', @modelId, COALESCE(@displayName, @modelId), @intelligenceRank, @speedRank, @sizeLabel,
-         NULL, NULL, NULL, @tpdLimit, COALESCE(@monthlyTokenBudget, ''), NULL, 1, @keyId,
+         NULL, NULL, NULL, @tpdLimit, COALESCE(@monthlyTokenBudget, ''), @contextWindow, 1, @keyId,
          COALESCE(@tools, 1), COALESCE(@vision, 0), 'user', @endpointScope)
       ON CONFLICT(platform, model_id, endpoint_scope)
       DO UPDATE SET
@@ -128,11 +131,12 @@ export function registerCustomChatModels(
         enabled = 1,
         tpd_limit = COALESCE(@tpdLimit, tpd_limit),
         monthly_token_budget = COALESCE(@monthlyTokenBudget, monthly_token_budget),
+        context_window = COALESCE(@contextWindow, context_window),
         supports_tools = COALESCE(@tools, supports_tools),
         supports_vision = COALESCE(@vision, supports_vision)
     `).run({
       modelId, displayName, keyId: bindKeyId, tools: toolsParam, vision: visionParam,
-      monthlyTokenBudget: budgetParam, tpdLimit: tpdParam,
+      monthlyTokenBudget: budgetParam, tpdLimit: tpdParam, contextWindow: contextParam,
       intelligenceRank: seed.intelligenceRank, speedRank: seed.speedRank, sizeLabel: seed.sizeLabel,
       endpointScope,
     });

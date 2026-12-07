@@ -106,7 +106,11 @@ export function DiscoverModelsDialog({
           // instead of re-classifying by id and dropping them to chat.
           models: [...selected].map(id => {
             const discovered = models.find(m => m.id === id)
-            return discovered?.kind ? { model: id, kind: discovered.kind } : id
+            if (discovered?.kind) return { model: id, kind: discovered.kind }
+            const contextWindow = discovered?.contextWindow
+            return typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0
+              ? { model: id, contextWindow }
+              : id
           }),
         }),
       }),

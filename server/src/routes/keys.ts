@@ -983,6 +983,7 @@ const modelEntrySchema = z.union([
     supportsVision: z.boolean().optional(),
     monthlyTokenBudget: budgetInputSchema.optional(),
     tpdLimit: z.number().int().positive().nullable().optional(),
+    contextWindow: z.number().int().positive().optional(),
     // #1506: a kind forwarded from discovery metadata (the endpoint's own
     // `type`/metadata) so an id with no media keyword still routes to the
     // table that can serve it. Absent, the handler falls back to the
@@ -1480,9 +1481,9 @@ keysRouter.post('/custom', async (req: Request, res: Response) => {
   const topVision = parsed.data.supportsVision;
   const topMonthlyTokenBudget = parsed.data.monthlyTokenBudget?.trim() || undefined;
   const topTpdLimit = parsed.data.tpdLimit;
-  const entries: { modelId: string; displayName: string | null; supportsTools?: boolean; supportsVision?: boolean; monthlyTokenBudget?: string; tpdLimit?: number | null; kind?: DiscoveredModelKind }[] = [];
+  const entries: { modelId: string; displayName: string | null; supportsTools?: boolean; supportsVision?: boolean; monthlyTokenBudget?: string; tpdLimit?: number | null; contextWindow?: number; kind?: DiscoveredModelKind }[] = [];
   const seen = new Set<string>();
-  const addEntry = (rawId: string, rawDisplay?: string, tools?: boolean, vision?: boolean, kind?: DiscoveredModelKind, monthlyTokenBudget?: string, tpdLimit?: number | null) => {
+  const addEntry = (rawId: string, rawDisplay?: string, tools?: boolean, vision?: boolean, kind?: DiscoveredModelKind, monthlyTokenBudget?: string, tpdLimit?: number | null, contextWindow?: number) => {
     const modelId = rawId.trim();
     if (!modelId || seen.has(modelId)) return;
     seen.add(modelId);
@@ -1493,13 +1494,14 @@ keysRouter.post('/custom', async (req: Request, res: Response) => {
       supportsVision: vision ?? topVision,
       monthlyTokenBudget: monthlyTokenBudget?.trim() || topMonthlyTokenBudget,
       tpdLimit: tpdLimit !== undefined ? tpdLimit : topTpdLimit,
+      contextWindow,
       kind,
     });
   };
   if (parsed.data.model?.trim()) addEntry(parsed.data.model, parsed.data.displayName);
   for (const m of parsed.data.models ?? []) {
     if (typeof m === 'string') addEntry(m);
-    else addEntry(m.model, m.displayName, m.supportsTools, m.supportsVision, m.kind, m.monthlyTokenBudget, m.tpdLimit);
+    else addEntry(m.model, m.displayName, m.supportsTools, m.supportsVision, m.kind, m.monthlyTokenBudget, m.tpdLimit, m.contextWindow);
   }
   // A lone model submitted through the plural `models` also carries its name in
   // the top-level `displayName` — that is exactly what the dashboard's custom

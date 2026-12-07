@@ -118,9 +118,9 @@ export async function runCustomModelSync(db: Db): Promise<CustomModelSyncResult>
           result.nonChatSkipped += 1;
           continue;
         }
-        // Bare id only, like the dashboard's bulk "Fetch models" submit: no name
-        // or capability claims invented here, they resolve in SQL on insert.
-        fresh.push({ modelId: model.id, displayName: null });
+        // Keep the advertised context ceiling for new rows, without inventing
+        // other capabilities or overwriting existing operator settings.
+        fresh.push({ modelId: model.id, displayName: null, contextWindow: model.contextWindow });
       }
 
       if (fresh.length > 0) {

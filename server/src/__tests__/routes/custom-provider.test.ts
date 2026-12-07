@@ -82,6 +82,41 @@ describe('Custom Provider Endpoints', () => {
       dashToken = mintDashboardToken();
     });
 
+  it('persists endpoint-specific advertised context without erasing it on a bare re-registration', async () => {
+    const baseUrl = 'http://127.0.0.1:19117/v1';
+    const otherUrl = 'http://127.0.0.1:19118/v1';
+    const model = 'context-regression-model';
+    const contextRows = () => getDb().prepare(
+      "SELECT context_window FROM models WHERE platform = 'custom' AND model_id = ? ORDER BY context_window",
+    ).all(model);
+    expect((await post(app, '/api/keys/custom', {
+      baseUrl, models: [{ model, contextWindow: 4096 }],
+    })).status).toBe(201);
+    expect(contextRows()).toEqual([{ context_window: 4096 }]);
+    expect((await post(app, '/api/keys/custom', {
+      baseUrl, models: [model],
+    })).status).toBe(201);
+    expect(contextRows()).toEqual([{ context_window: 4096 }]);
+    expect((await post(app, '/api/keys/custom', {
+      baseUrl: otherUrl, models: [{ model, contextWindow: 32768 }],
+    })).status).toBe(201);
+    expect(contextRows()).toEqual([{ context_window: 4096 }, { context_window: 32768 }]);
+    expect((await post(app, '/api/keys/custom', {
+      baseUrl, models: [{ model, contextWindow: 8192 }],
+    })).status).toBe(201);
+    expect(contextRows()).toEqual([{ context_window: 8192 }, { context_window: 32768 }]);
+  });
+
+  it('rejects invalid context ceilings before registration', async () => {
+    for (const contextWindow of [0, -1, 3.5, '4096', Number.MAX_SAFE_INTEGER + 1]) {
+      expect((await post(app, '/api/keys/custom', {
+        baseUrl: 'http://127.0.0.1:19119/v1',
+        models: [{ model: 'invalid-context-regression-model', contextWindow }],
+      })).status).toBe(400);
+    }
+    expect(getDb().prepare("SELECT id FROM models WHERE model_id = ?").get('invalid-context-regression-model')).toBeUndefined();
+  });
+
   it('rejects an invalid base URL', async () => {
     const { status } = await post(app, '/api/keys/custom', { baseUrl: 'not-a-url', model: 'm' });
     expect(status).toBe(400);

@@ -142,7 +142,7 @@ function firstString(record: Record<string, unknown>, keys: readonly string[]): 
 function firstNumber(record: Record<string, unknown>, keys: readonly string[]): number | undefined {
   for (const key of keys) {
     const value = record[key];
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value;
   }
   return undefined;
 }

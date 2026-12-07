@@ -83,6 +83,18 @@ describe('custom model sync', () => {
     expect(customModelIds()).toEqual(['model-a', 'model-b']);
   });
 
+  it('seeds discovered context ceilings for new rows and leaves existing rows unchanged', async () => {
+    addCustomEndpoint('http://localhost:9999');
+    const mock = discoverEndpointModels as unknown as ReturnType<typeof vi.fn>;
+    mock.mockResolvedValue([{ id: 'context-sync-model', ownedBy: null, contextWindow: 4096 }]);
+    expect((await runCustomModelSync(getDb())).added).toBe(1);
+    const row = () => getDb().prepare("SELECT context_window FROM models WHERE model_id = ?").get('context-sync-model');
+    expect(row()).toEqual({ context_window: 4096 });
+    mock.mockResolvedValue([{ id: 'context-sync-model', ownedBy: null, contextWindow: 32768 }]);
+    expect((await runCustomModelSync(getDb())).skipped).toBe(1);
+    expect(row()).toEqual({ context_window: 4096 });
+  });
+
   it('skips models already registered on the endpoint and adds the rest', async () => {
     addCustomEndpoint('http://localhost:9999');
     getDb().prepare(`
