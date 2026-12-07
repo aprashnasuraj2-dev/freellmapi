@@ -51,9 +51,9 @@ export function ExperimentLab({ apiKey }: { apiKey?: string }) {
   const [previews, setPreviews] = useState<Preview[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const active = useRef<AbortController>()
+  const active = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => active.current?.abort(), [])
-  const valid = !!modelA.trim() && modelA.length <= 300 && Number.isInteger(maxTokens) && maxTokens >= 1 && maxTokens <= 4096 && Number.isFinite(temperature) && temperature >= 0 && temperature <= 1
+  const valid = !!modelA.trim() && modelA.length <= 300 && modelB.length <= 300 && Number.isInteger(maxTokens) && maxTokens >= 1 && maxTokens <= 4096 && Number.isFinite(temperature) && temperature >= 0 && temperature <= 1
   const cases = [{ label: 'A', model: modelA.trim(), prompt }, ...(modelB.trim() || variant.trim() ? [{ label: 'B', model: modelB.trim() || modelA.trim(), prompt: variant.trim() || prompt }] : [])]
   async function execute(inference: boolean) {
     if (active.current || !valid || (inference && (!apiKey || !prompt.trim()))) return
