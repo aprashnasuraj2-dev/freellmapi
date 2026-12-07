@@ -40,11 +40,17 @@ function cancelOnClose(res: Response) {
 localOllamaRouter.post('/discover', async (_req: Request, res: Response) => {
   try {
     const result = await discoverLocalOllama(cancelOnClose(res));
-    const existing = getDb().prepare(
-      "SELECT model_id FROM models WHERE platform = 'custom' AND endpoint_scope = ?",
-    ).all(endpointScopeForBaseUrl(result.baseUrl)) as { model_id: string }[];
-    const registered = new Set(existing.map(r => r.model_id));
-    const models = result.models.map(model => ({ ...model, ownedBy: null, registered: registered.has(model.id) }));
+    const existing = getDb().prepare(`
+      SELECT m.model_id, l.digest FROM models m LEFT JOIN local_ollama_models l ON l.model_db_id = m.id
+      WHERE m.platform = 'custom' AND m.endpoint_scope = ?
+    `).all(endpointScopeForBaseUrl(result.baseUrl)) as { model_id: string; digest: string | null }[];
+    const registered = new Map(existing.map(r => [r.model_id, r.digest]));
+    const models = result.models.map(model => {
+      const registeredDigest = registered.get(model.id) ?? undefined;
+      const identityChanged = registeredDigest !== undefined && registeredDigest !== model.digest;
+      return { ...model, ownedBy: null, registered: registered.has(model.id), registeredDigest, identityChanged,
+        ...(identityChanged ? { selectable: false, reason: 'Registered digest differs from installed revision; remove and re-register to approve the change.' } : {}) };
+    });
     res.json({ ...result, keyId: null, models, total: models.length, registeredCount: models.filter(m => m.registered).length });
   } catch (err) { handle(res, err); }
 });
@@ -72,10 +78,21 @@ localOllamaRouter.post('/register', async (req: Request, res: Response) => {
     const current = new Set((registered.all(scope) as { model_id: string }[]).map(r => r.model_id));
     const newModels = models.filter(m => !current.has(m.id));
     if (!newModels.length) { res.json({ created: 0 }); return; }
-    const result = registerCustomModels(db, baseUrl, 'no-key', 'Local Ollama', undefined, newModels.map(m => ({
-      modelId: m.id, displayName: null, supportsTools: m.supportsTools, supportsVision: m.supportsVision,
-      contextWindow: m.contextWindow,
-    })));
+    const result = db.transaction(() => {
+      const added = registerCustomModels(db, baseUrl, 'no-key', 'Local Ollama', undefined, newModels.map(m => ({
+        modelId: m.id, displayName: null, supportsTools: m.supportsTools, supportsVision: m.supportsVision,
+        contextWindow: m.contextWindow,
+      })));
+      const byId = new Map(newModels.map(m => [m.id, m]));
+      const insert = db.prepare(`INSERT INTO local_ollama_models
+        (model_db_id, digest, model_context_window, runtime_context_window, observed_at) VALUES (?, ?, ?, ?, ?)`);
+      for (const row of added.registered) {
+        const model = byId.get(row.model);
+        if (!model?.digest) throw new Error('Missing verified digest');
+        insert.run(row.modelDbId, model.digest, model.modelWindow ?? null, model.runtimeContextWindow ?? null, new Date().toISOString());
+      }
+      return added;
+    })();
     res.status(201).json({ created: result.registered.filter(m => m.created).length, keyId: result.keyId, models: result.registered });
   } catch (err) { handle(res, err); }
 });
@@ -88,6 +105,20 @@ localOllamaRouter.post('/warm', async (req: Request, res: Response) => {
   }
   try {
     const { id, digest, keepAliveSeconds, numCtx } = parsed.data;
-    res.json(await warmLocalOllama(id, digest, keepAliveSeconds, numCtx, cancelOnClose(res)));
+    const result = await warmLocalOllama(id, digest, keepAliveSeconds, numCtx, cancelOnClose(res));
+    const db = getDb();
+    const scope = endpointScopeForBaseUrl('http://127.0.0.1:' + localOllamaPort() + '/v1');
+    const managed = db.prepare(`SELECT m.id FROM models m JOIN local_ollama_models l ON l.model_db_id = m.id
+      WHERE m.platform = 'custom' AND m.endpoint_scope = ? AND m.model_id = ? AND l.digest = ?`).get(scope, id, digest) as { id: number } | undefined;
+    if (managed) {
+      db.transaction(() => {
+        db.prepare('UPDATE local_ollama_models SET model_context_window = ?, runtime_context_window = ?, observed_at = ? WHERE model_db_id = ?')
+          .run(result.modelWindow ?? null, result.runtimeContextWindow ?? null, new Date().toISOString(), managed.id);
+        // The registered routing ceiling is the last measured allocation, not
+        // a guarantee of the next inference allocation; dispatch guard follows.
+        db.prepare('UPDATE models SET context_window = ? WHERE id = ?').run(result.contextWindow ?? null, managed.id);
+      })();
+    }
+    res.json(result);
   } catch (err) { handle(res, err); }
 });

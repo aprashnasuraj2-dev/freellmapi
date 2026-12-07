@@ -22,6 +22,8 @@ export interface DiscoveredModel {
   ownedBy: string | null
   registered: boolean
   digest?: string
+  registeredDigest?: string
+  identityChanged?: boolean
   modelWindow?: number
   runtimeContextWindow?: number
   supportsTools?: boolean
@@ -233,7 +235,7 @@ export function DiscoverModelsDialog({
                   />
                   <code className="min-w-0 flex-1 truncate font-mono" title={model.id}>{model.id}</code>
                   {nativeOllama && <span className="text-[10px] text-muted-foreground" title={[model.reason, model.digest, model.modelWindow ? 'Model ceiling: ' + model.modelWindow : '', model.runtimeContextWindow ? 'Active context: ' + model.runtimeContextWindow : ''].filter(Boolean).join('\n')}>
-                    {model.state}{model.runtimeContextWindow ? ' · ' + formatContext(model.runtimeContextWindow) : ''}
+                    {model.identityChanged ? 'Digest changed' : model.state}{model.runtimeContextWindow ? ' · ' + formatContext(model.runtimeContextWindow) : ''}
                   </span>}
                   {/* Same chips as the models table, so a discovered row reads
                       the way a registered one will. */}

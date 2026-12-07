@@ -77,6 +77,12 @@ export async function runCustomModelSync(db: Db): Promise<CustomModelSyncResult>
 
   for (const endpoint of endpoints) {
     try {
+      // A native Ollama registration is explicit, digest-checked selection.
+      // The generic add-only sync has no such evidence and must not silently
+      // add cloud-backed tags to an endpoint managed through that flow.
+      const managed = db.prepare(`SELECT 1 FROM local_ollama_models l JOIN models m ON m.id = l.model_db_id
+        WHERE m.platform = 'custom' AND m.endpoint_scope = ? LIMIT 1`).get(endpointScopeForBaseUrl(endpoint.baseUrl));
+      if (managed) continue;
       // A submitted key wins on the manual route; a scheduled pass can only use
       // what the endpoint already has on record. Keyless local servers keep the
       // 'no-key' sentinel, which the provider turns into an anonymous call
