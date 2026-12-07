@@ -130,6 +130,12 @@ export async function runCustomModelSync(db: Db): Promise<CustomModelSyncResult>
       }
 
       if (fresh.length > 0) {
+        // Discovery awaited network I/O. The operator may have disabled,
+        // removed or rotated the credential since this pass began. Recheck
+        // the exact credential before making any registration writes.
+        const current = listCustomEndpoints(db).find(candidate =>
+          candidate.baseUrl === endpoint.baseUrl && candidate.keyId === endpoint.keyId);
+        if (!current || current.apiKey !== endpoint.apiKey) continue;
         const registered = registerCustomModels(db, endpoint.baseUrl, undefined, undefined, endpoint.keyId, fresh);
         result.added += registered.registered.filter(m => m.created).length;
       }
