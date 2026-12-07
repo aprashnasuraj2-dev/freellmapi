@@ -4,6 +4,7 @@ import { getAllProviders } from '../providers/index.js';
 import { getSyncState, syncCatalog } from '../services/catalog-sync.js';
 import { availableKeylessProviders, enableAvailableKeylessProviders } from '../services/keyless-defaults.js';
 import { isLoopbackRequest } from '../lib/loopback.js';
+import { runCustomModelSync } from '../services/custom-model-sync.js';
 import { getDb } from '../db/index.js';
 import { parseBudget } from '../lib/budget.js';
 import { getActiveProfileId } from '../services/profile-models.js';
@@ -58,6 +59,12 @@ freeTierRouter.post('/resources/sync', async (req, res) => {
   resourceSync = true;
   try { res.json(await syncCatalog(true)); }
   finally { resourceSync = false; }
+});
+freeTierRouter.post('/resources/custom-sync', async (req, res) => {
+  if (!isLoopbackRequest(req)) { res.status(403).json({ error: { message: 'Local dashboard required.' } }); return; }
+  // The service shares one pass with its scheduler. No inference probe.
+  const result = await runCustomModelSync(getDb());
+  res.json({ endpoints: result.endpoints, added: result.added, skipped: result.skipped, paidSkipped: result.paidSkipped, tombstoned: result.tombstoned, nonChatSkipped: result.nonChatSkipped, failedEndpoints: result.failures.length });
 });
 freeTierRouter.post('/resources/enable-keyless', (req, res) => {
   if (!isLoopbackRequest(req)) { res.status(403).json({ error: { message: 'Local dashboard required.' } }); return; }
