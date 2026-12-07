@@ -23,7 +23,7 @@ import { reasoningControlFor } from '../lib/reasoning-control.js';
 
 export const fallbackRouter = Router();
 
-const preflightSchema = z.object({ model: z.string().trim().min(1).max(300), mode: z.enum(['local-only', 'free-only']), minContext: z.number().int().min(0).max(10_000_000), tools: z.boolean() });
+const preflightSchema = z.object({ model: z.string().trim().min(1).max(300), mode: z.enum(['configured', 'local-only', 'free-only']), minContext: z.number().int().min(0).max(10_000_000), tools: z.boolean() });
 fallbackRouter.post('/preflight', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const input = preflightSchema.safeParse(req.body);
