@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { desktopChannel } from './build-channel.js';
 import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { getTool } from '../../cli/src/tools.js';
 import { applyGeneratedFiles } from '../../cli/src/config-files.js';
@@ -39,6 +40,9 @@ export function registerAgentSetup(host: SetupHost): void {
       } catch { return { ok: false, error: 'terminal' }; }
     }
     if (tool.configType === 'guide') return { ok: true, files: [] };
+    // Existing automatic setup writes the user's ordinary client config.
+    // For side-by-side installation use the separate launcher or manual setup.
+    if (desktopChannel.experimental && action === 'connect') return { ok: false, error: 'config' };
     const ctx = { url, homeDir, profile: 'default', apiKey: '', models: [] as CatalogModel[] };
     if (action === 'connect') {
       try {
