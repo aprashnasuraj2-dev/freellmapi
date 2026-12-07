@@ -1732,6 +1732,43 @@ function localPolicyAllows(db: Db, entry: ChainRow): boolean {
   return !!db.prepare('SELECT 1 FROM local_ollama_models WHERE model_db_id = ?').get(entry.model_db_id);
 }
 
+/** Read-only cost/capability preview. Never calls routeRequest, selects a
+ * credential, allocates a lease, or contacts a provider. Candidate eligibility
+ * is not a prediction of live health, cooldown, quota or runtime readiness. */
+export function previewRestrictedCandidates(model: string, mode: 'local-only' | 'free-only', minContext: number, tools: boolean) {
+  const db = getDb();
+  const auto = model === 'auto' || model.toLowerCase().startsWith('auto:');
+  const candidates = auto ? resolveRoutingChain(model).chain : db.prepare(`
+    SELECT m.id AS model_db_id, 0 AS priority, m.enabled, m.platform, m.model_id,
+      m.display_name, m.context_window, m.supports_tools, m.supports_vision, m.key_id
+    FROM models m WHERE m.model_id = ? ORDER BY m.id LIMIT 201
+  `).all(model) as ChainRow[];
+  const rows = candidates.slice(0, 200).map(entry => {
+    const reasons: string[] = [];
+    if (!entry.enabled) reasons.push('disabled');
+    if (minContext > 0 && (entry.context_window == null || entry.context_window < minContext)) reasons.push('context-unverified-or-insufficient');
+    if (tools && !entry.supports_tools) reasons.push('tools-unavailable');
+    const local = entry.platform === 'custom' && !!db.prepare('SELECT 1 FROM local_ollama_models WHERE model_db_id = ?').get(entry.model_db_id);
+    if (!local && (mode === 'local-only' || !freeCloudModelCandidate(entry.platform, entry.model_id))) reasons.push('cost-policy-denied');
+    else if (local) {
+      let endpoint: string | undefined;
+      try { endpoint = 'http://127.0.0.1:' + localOllamaPort() + '/v1'; } catch { /* fail closed */ }
+      const ids = entry.key_id == null ? null : customEndpointKeyIds(db, entry.key_id);
+      const keys = db.prepare("SELECT * FROM api_keys WHERE platform = 'custom' AND enabled = 1 AND activation_required = 0 AND status IN ('healthy', 'unknown')").all() as KeyRow[];
+      if (!endpoint || !keys.some(key => {
+        if (key.base_url !== endpoint || (ids && !ids.has(key.id)) || !scopeAllows(parseModelScope(key.model_scope_json), entry.model_id)) return false;
+        try { return decrypt(key.encrypted_key, key.iv, key.auth_tag) === NO_KEY; } catch { return false; }
+      })) reasons.push('managed-local-credential-unavailable');
+    } else {
+      const keys = db.prepare("SELECT * FROM api_keys WHERE platform = 'openrouter' AND enabled = 1").all() as KeyRow[];
+      if (!keys.some(key => scopeAllows(parseModelScope(key.model_scope_json), entry.model_id) && freeCloudKeyAllowed(db, key, entry.model_id))) reasons.push('fresh-price-or-account-evidence-missing');
+    }
+    return { modelId: entry.model_id, platform: entry.platform, priority: entry.priority, contextWindow: entry.context_window,
+      result: reasons.length ? 'excluded' : 'candidate', reasons };
+  });
+  return { model, mode, truncated: candidates.length > 200, rows, guarantees: 'Read-only preflight; live routing can differ. No reservation, inference, or network probe.' };
+}
+
 function selectKeyForModel(entry: ChainRow, estimatedTokens: number, skipKeys?: Set<string>, diag?: string[]): RouteResult | null {
   const db = getDb();
   const label = `${entry.platform}/${entry.model_id}`;
