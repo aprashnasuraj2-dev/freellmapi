@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../lib/local-only-policy.js';
 import crypto from 'crypto';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
@@ -987,6 +988,10 @@ export async function handleResponses(req: Request, res: Response): Promise<void
   // virtual id before normal model dispatch; do the same here after the common
   // Responses translation/guardrails so Codex and other Responses clients can
   // opt into the exact same panel + judge behavior.
+  if (isFusionModel(routedModel) && isLocalOnly()) {
+    res.status(403).json({ error: { type: 'invalid_request_error', code: 'local_policy_unsupported', message: 'Fusion is not enabled for local-only requests.' } });
+    return;
+  }
   if (isFusionModel(routedModel)) {
     const fusionConfig = reqData.fusion ?? {};
     const fusionOptions = { ...dispatchOpts };

@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../lib/local-only-policy.js';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { OpenAICompatProvider } from './openai-compat.js';
 import { inspectLocalOllamaModel, localOllamaPort, LocalOllamaError } from '../services/local-ollama.js';
@@ -24,6 +25,14 @@ export class ManagedLocalOllamaProvider extends OpenAICompatProvider {
     const body: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : null;
     if (!body || typeof body !== 'object' || (body as { model?: unknown }).model !== this.tag) {
       throw Object.assign(new Error('Managed local Ollama model identity mismatch.'), { status: 503, code: 'local_model_changed' });
+    }
+    if (isLocalOnly()) {
+      const messages = (body as { messages?: unknown }).messages;
+      // Do not forward remote image URLs or unqualified media to the daemon.
+      if (!Array.isArray(messages) || messages.some(message => {
+        const content = message?.content;
+        return content != null && typeof content !== 'string' && (!Array.isArray(content) || content.some(block => block?.type !== 'text' || typeof block.text !== 'string'));
+      })) throw Object.assign(new Error('Local-only currently supports text and tool history only.'), { status: 422, code: 'local_media_unsupported' });
     }
     try {
       const model = await inspectLocalOllamaModel(this.tag, this.digest, init.signal ?? undefined);

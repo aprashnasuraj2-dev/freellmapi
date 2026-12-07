@@ -1,3 +1,4 @@
+import { isLocalOnly } from './local-only-policy.js';
 import http from 'http';
 import https from 'https';
 import { execFileSync } from 'node:child_process';
@@ -850,6 +851,9 @@ export async function proxyFetch(
   requestType: ProxyRequestType = 'unknown',
   timeoutMs?: number,
 ): Promise<Response> {
+  // Managed local inference has its own direct transport. All generic
+  // provider fetches, including unchecked loopback and proxies, are denied.
+  if (isLocalOnly()) throw Object.assign(new Error('Generic provider transport denied by local-only policy.'), { status: 403, code: 'local_policy_denied' });
   try {
     // SSRF guard (#440): 'custom' is the only platform whose target URL is
     // user-supplied (base_url on the api_keys row), so it is re-assessed on

@@ -52,6 +52,7 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { collapseDoubledV1Prefix } from './middleware/doubled-v1.js';
 import { addMissingV1Prefix } from './middleware/missing-v1.js';
 import { clientContextMiddleware } from './lib/client-context.js';
+import { localOnlyMiddleware } from './lib/local-only-policy.js';
 import type { Config } from './lib/config.js';
 import { loadConfig } from './lib/config.js';
 
@@ -255,6 +256,7 @@ export function createApp(config?: Config) {
   // Caller identity (IP + User-Agent) for request analytics, carried in
   // AsyncLocalStorage so logRequest() can read it from any depth.
   app.use(clientContextMiddleware);
+  app.use(localOnlyMiddleware);
 
   // Ollama emulation owns only its exact fixed /api/* paths. Mount it before
   // the dashboard session gate because real Ollama clients do not use that

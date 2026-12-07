@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../lib/local-only-policy.js';
 import { listSpecialists, serveSpecialist } from '../services/specialist-text.js';
 import crypto from 'crypto';
 import { Router } from 'express';
@@ -285,6 +286,7 @@ export function sessionIdentityMessages(messages: ChatMessage[]): ChatMessage[] 
 }
 
 function getSessionKey(messages: ChatMessage[], sessionIdHeader?: string, strategyKey?: string): string {
+  if (isLocalOnly()) return '';
   if (sessionIdHeader) {
     return strategyKey ? `hdr:${sessionIdHeader}::${strategyKey}` : `hdr:${sessionIdHeader}`;
   }
@@ -2286,6 +2288,10 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   // behaves like a normal model from the client's side — just K+1x the tokens.
   // Image requests run on vision-capable panel members; tool requests run on
   // tool-capable members and return the first structured tool call directly.
+  if (isFusionModel(requestedModel) && isLocalOnly()) {
+    res.status(403).json({ error: { type: 'invalid_request_error', code: 'local_policy_unsupported', message: 'Fusion is not enabled for local-only requests.' } });
+    return;
+  }
   if (isFusionModel(requestedModel)) {
     // Keep Fusion's sequential tool fallback tied to the caller's socket. The
     // Responses route already threads this signal; the legacy Chat surface

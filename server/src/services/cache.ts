@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../lib/local-only-policy.js';
 // Opt-in exact-match response cache.
 //
 // A free-tier-stacking proxy lives or dies by how far it stretches scarce
@@ -138,6 +139,7 @@ export function parseCacheDirective(
 
 /** Resolve the global switch + per-request directive into a single yes/no. */
 export function cacheActive(directive: CacheDirective): boolean {
+  if (isLocalOnly()) return false;
   if (directive === 'off') return false;
   if (directive === 'on') return true;
   return isCacheEnabled();

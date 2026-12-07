@@ -39,6 +39,7 @@ import { passesContextWindowFloor } from '../lib/min-context-window.js';
 import { isUnifyEnabled, getModelGroups, resolveRequestedIdForDispatch } from './model-groups.js';
 import { getActiveProfileId } from './profile-models.js';
 import { getClientContext } from '../lib/client-context.js';
+import { localOnlyPolicy } from '../lib/local-only-policy.js';
 import { customEndpointKeyIds, NO_KEY } from './custom-endpoint.js';
 import { ManagedLocalOllamaProvider } from '../providers/managed-local-ollama.js';
 import { localOllamaPort } from './local-ollama.js';
@@ -1720,9 +1721,17 @@ function cachedDecrypt(keyId: number, ct: string, iv: string, authTag: string): 
   return plain;
 }
 
+function localPolicyAllows(db: Db, entry: ChainRow): boolean {
+  const policy = localOnlyPolicy();
+  if (!policy) return true;
+  if (entry.platform !== 'custom' || (policy.exactTag !== undefined && entry.model_id !== policy.exactTag)) return false;
+  return !!db.prepare('SELECT 1 FROM local_ollama_models WHERE model_db_id = ?').get(entry.model_db_id);
+}
+
 function selectKeyForModel(entry: ChainRow, estimatedTokens: number, skipKeys?: Set<string>, diag?: string[]): RouteResult | null {
   const db = getDb();
   const label = `${entry.platform}/${entry.model_id}`;
+  if (!localPolicyAllows(db, entry)) { diag?.push(`${label}: denied by local-only policy`); return null; }
 
   if (!hasProvider(entry.platform as Platform)) {
     diag?.push(`${label}: no provider registered`);
@@ -2467,7 +2476,7 @@ export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, pre
       : effectiveRoutingStrategy());
   if (strategy !== 'priority') refreshStatsCache(db);
 
-  const chain = rawChain.filter(e => e.enabled);
+  const chain = rawChain.filter(e => e.enabled && localPolicyAllows(db, e));
 
   const sortedChain = orderChain(chain, strategy, true, task);
 
@@ -2551,7 +2560,7 @@ export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, pre
       // nothing is left). Same rule as every other selector (#2142). A user
       // tombstone still pins: that deletion is dashboard-managed, and the user
       // asking by name is newer intent than their own earlier delete.
-      if (pinnedRow) {
+      if (pinnedRow && localPolicyAllows(db, pinnedRow)) {
         sortedChain.unshift(pinnedRow);
       }
     }
@@ -2567,6 +2576,9 @@ export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, pre
   // An explicit pin is exempt: the client named that model, so it still gets
   // walked and still reports "no enabled+healthy key for platform" against its
   // own label rather than vanishing into an aggregate.
+  if (localOnlyPolicy() && sortedChain.length === 0) {
+    throw new RouteError('No managed local Ollama model matches this request.', 503, ['local-only policy: no eligible managed model']);
+  }
   const keyCounts = usableKeyCountsByPlatform(db);
   const isRoutable = (e: ChainRow) =>
     e.model_db_id === preferredModelDbId || (keyCounts.get(e.platform) ?? 0) > 0;

@@ -1434,6 +1434,9 @@ export function routingExhaustionBody(routeErr: any): ExhaustionBody {
   const diag: string[] = Array.isArray(routeErr?.diagnostics) ? routeErr.diagnostics : [];
   const message: string = routeErr?.message ?? 'No model available to route this request';
   const classes = diag.map(classifyRoutingDiagLine);
+  if (diag.includes('local-only policy: no eligible managed model')) {
+    return { kind: 'unavailable', status: 503, type: 'service_unavailable', code: 'local_policy_no_route', message: 'No managed local Ollama model matches this request.' };
+  }
 
   // Only an all-APINex check-in bench may receive this actionable code.
   // Mixed routes (including real RPM limits) keep the normal exhaustion verdict.
