@@ -56,7 +56,7 @@ freeTierRouter.post('/resources/sync', async (req, res) => {
   if (!isLoopbackRequest(req)) { res.status(403).json({ error: { message: 'Local dashboard required.' } }); return; }
   if (resourceSync) { res.status(409).json({ error: { message: 'Catalog refresh is already running.' } }); return; }
   resourceSync = true;
-  try { res.json(await syncCatalog()); }
+  try { res.json(await syncCatalog(true)); }
   finally { resourceSync = false; }
 });
 freeTierRouter.post('/resources/enable-keyless', (req, res) => {
