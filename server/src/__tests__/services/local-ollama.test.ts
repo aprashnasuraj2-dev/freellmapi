@@ -205,6 +205,86 @@ describe('native Ollama dashboard integration', () => {
     });
   }, 30_000);
 
+  // Preserve the original 20 Messages cases above. Add four wire-shape
+  // families (20 each), using real ingress, routing and loopback transports.
+  // This is deterministic fixture qualification, not actual Qwen performance.
+  it.each(['chat-json', 'responses-json', 'messages-tool-sse', 'chat-tool-sse'] as const)(
+    'runs 20 independent primary 429 to managed local fallback cases: %s', async family => {
+      await withDashboard(async (post, token) => {
+        resident = true;
+        const added = await post('register', { models: [{ id: TAG, digest: DIGEST }] }, token);
+        expect(added.status).toBe(201);
+        const localId = (await added.json()).models[0].modelDbId;
+        const db = getDb();
+        const addr = fixture.address();
+        if (!addr || typeof addr === 'string') throw new Error('missing fixture port');
+        const toolStream = family.endsWith('tool-sse');
+        const anthropic = family === 'messages-tool-sse';
+        const responses = family === 'responses-json';
+        const schema = { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] };
+        for (let i = 0; i < 20; i++) {
+          const suffix = family + '-' + i;
+          const base = 'http://127.0.0.1:' + addr.port + '/primary/' + suffix + '/v1';
+          const primary = registerCustomModels(db, base, 'no-key', 'Primary ' + suffix, undefined,
+            [{ modelId: 'primary-' + suffix, displayName: null, supportsTools: toolStream,
+              supportsVision: false, contextWindow: 4096 }]);
+          const name = 'fb-' + suffix;
+          const profileResponse = await post('/api/profiles', { name, empty: true }, token);
+          expect(profileResponse.status, suffix).toBe(201);
+          const profile = await profileResponse.json();
+          db.prepare("UPDATE profiles SET routing_strategy = 'priority' WHERE id = ?").run(profile.id);
+          const entry = db.prepare('INSERT INTO profile_models (profile_id, model_db_id, priority, enabled) VALUES (?, ?, ?, 1)');
+          entry.run(profile.id, primary.registered[0]!.modelDbId, 1);
+          entry.run(profile.id, localId, 2);
+          const model = 'auto:' + name;
+          const prompt = 'Fixture ' + suffix + '. ' + 'context '.repeat(i * 3)
+            + (toolStream ? ' Call get_status for id 1.' : ' Return an answer.');
+          const path = responses ? '/v1/responses' : anthropic ? '/v1/messages' : '/v1/chat/completions';
+          const request = responses
+            ? { model, input: prompt, max_output_tokens: 64 }
+            : { model, max_tokens: 128, stream: toolStream, messages: [{ role: 'user', content: prompt }],
+                ...(toolStream ? { tools: anthropic
+                  ? [{ name: 'get_status', input_schema: schema }]
+                  : [{ type: 'function', function: { name: 'get_status', parameters: schema } }] } : {}) };
+          const response = await post(path, request, getUnifiedApiKey());
+          const raw = await response.text();
+          expect(response.status, suffix + ': ' + raw.slice(0, 300)).toBe(200);
+          if (!toolStream) {
+            expect(response.headers.get('X-Routed-Via')).toContain(TAG);
+            expect(raw).toContain('Local fixture answer.');
+            expect(raw).not.toContain('Primary fixture answer.');
+          } else {
+            const frames = raw.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+            if (anthropic) {
+              const starts = frames.filter(frame => frame.type === 'content_block_start' && frame.content_block?.type === 'tool_use');
+              expect(starts).toHaveLength(1);
+              expect(starts[0].content_block.name).toBe('get_status');
+              const argumentsJson = frames.filter(frame => frame.type === 'content_block_delta' && frame.delta?.type === 'input_json_delta')
+                .map(frame => frame.delta.partial_json).join('');
+              expect(JSON.parse(argumentsJson)).toEqual({ id: 1 });
+              expect(frames.filter(frame => frame.type === 'message_stop')).toHaveLength(1);
+            } else {
+              const choices = frames.flatMap(frame => frame.choices ?? []);
+              const calls = choices.flatMap(choice => choice.delta?.tool_calls ?? []);
+              expect(calls).toHaveLength(1);
+              expect(calls[0].function.name).toBe('get_status');
+              expect(JSON.parse(calls[0].function.arguments)).toEqual({ id: 1 });
+              expect(choices.filter(choice => choice.finish_reason).map(choice => choice.finish_reason)).toEqual(['tool_calls']);
+              expect(raw).toContain('data: [DONE]');
+            }
+          }
+          expect(primaryCalls.get('/primary/' + suffix + '/v1/chat/completions'), suffix).toBe(1);
+          expect(chatCount, suffix).toBe(i + 1);
+          expect(localOllamaSlot(addr.port), suffix).toBeUndefined();
+        }
+        expect(primaryCalls.size).toBe(20);
+        expect(chatCount).toBe(20);
+        expect(lastChatAuthorization).toBeUndefined();
+        expect(proxyCalls).toBe(0);
+      });
+    }, 45_000,
+  );
+
   it('isolates local-only chat, Messages and Responses from an unchecked primary and replay caches', async () => {
     await withDashboard(async (post, token) => {
       resident = true;
