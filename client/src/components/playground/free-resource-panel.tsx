@@ -9,12 +9,14 @@ type Page = {url:string;content:string;truncated:boolean;elapsedMs:number;notice
 type Search = {results:{title:string;url:string;content:string}[]}
 
 export function FreeResourcePanel() {
-  const experimental = !!(window as Window & { __FREEAPI_SURAJ__?: unknown }).__FREEAPI_SURAJ__
+  const bridge = (window as Window & { __FREEAPI_SURAJ__?: { chooseBrowser?: () => Promise<boolean>; setSearchPort?: (port: number | null) => Promise<boolean> } }).__FREEAPI_SURAJ__
+  const experimental = !!bridge
   const [open, setOpen] = useState(false)
   const [inventory, setInventory] = useState<Inventory>()
   const [browser, setBrowser] = useState<BrowserStatus>()
   const [filter, setFilter] = useState('')
   const [query, setQuery] = useState('')
+  const [searchPort, setSearchPort] = useState('8080')
   const [url, setUrl] = useState('')
   const [page, setPage] = useState<Page>()
   const [search, setSearch] = useState<Search>()
@@ -67,6 +69,8 @@ export function FreeResourcePanel() {
       </div>
       <div className="border-t pt-2 space-y-2">
         <strong>Local browser and search</strong>
+        {bridge?.chooseBrowser && <Button size="sm" variant="outline" disabled={busy} onClick={()=>void run(async signal=>{ if (await bridge.chooseBrowser?.()) await refresh(signal) })}>Choose installed Obscura</Button>}
+        {bridge?.setSearchPort && <div className="flex flex-wrap gap-2 items-end"><label className="text-xs">SearXNG port<input type="number" min={1024} max={65535} className="block w-24 rounded border bg-background p-1" value={searchPort} onChange={e=>setSearchPort(e.target.value)}/></label><Button size="sm" variant="outline" disabled={busy || !Number.isInteger(Number(searchPort)) || Number(searchPort)<1024 || Number(searchPort)>65535} onClick={()=>void run(async signal=>{if(await bridge.setSearchPort?.(Number(searchPort))) await refresh(signal)})}>Connect local search</Button><Button size="sm" variant="ghost" disabled={busy || !browser?.searchConfigured} onClick={()=>void run(async signal=>{if(await bridge.setSearchPort?.(null)) await refresh(signal)})}>Disconnect search</Button></div>}
         <p className="text-xs">Obscura: {browser?.available?'installed':'not configured'} · SearXNG: {browser?.searchConfigured?'configured':'optional, not configured'}. No remote browser API used by these actions.</p>
         {!browser?.available && <p className="text-xs">Extract the official standard Windows archive into %APPDATA%\freellm-suraj\obscura, keeping its DLLs beside obscura.exe. Restart or refresh.</p>}
         <div className="flex gap-2"><input className="min-w-0 flex-1 rounded border bg-background p-2 text-xs" placeholder="Search query" maxLength={400} value={query} onChange={e=>setQuery(e.target.value)}/><Button size="sm" disabled={busy||!browser?.searchConfigured||!query.trim()} onClick={()=>void run(async signal=>{setSearch(await apiFetch<Search>('/api/search/local-browser/search',{method:'POST',signal,body:JSON.stringify({query})}))})}>Local search</Button></div>
