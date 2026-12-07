@@ -134,3 +134,12 @@ contextBridge.exposeInMainWorld('__FREEAPI_CHATGPT_PLAN__', {
   cancel: () => ipcRenderer.invoke('freeapi:chatgpt-cancel'),
   disconnect: () => ipcRenderer.invoke('freeapi:chatgpt-disconnect'),
 });
+
+if (process.argv.includes('--freeapi-experimental')) {
+  contextBridge.exposeInMainWorld('__FREEAPI_SURAJ__', {
+    status: () => ipcRenderer.invoke('freeapi:suraj-status'),
+    launcher: () => ipcRenderer.invoke('freeapi:suraj-launcher'),
+    awakeStart: () => ipcRenderer.invoke('freeapi:suraj-awake-start'),
+    awakeStop: () => ipcRenderer.invoke('freeapi:suraj-awake-stop'),
+  });
+}
