@@ -297,6 +297,15 @@ if (!app.requestSingleInstanceLock()) {
       // Experimental installers start conservatively. The operator can opt
       // into per-request spending consent, but never an implicit legacy mode.
       if (process.env.FREELLMAPI_COST_POLICY !== 'consent') process.env.FREELLMAPI_COST_POLICY = 'free-only';
+      // A long agent session consists of bounded individual requests. Avoid
+      // disabling timeouts or extending them indefinitely on provider failure.
+      process.env.STRICT_FALLBACK_DEADLINE ??= '1';
+      process.env.FALLBACK_TIME_BUDGET_MS ??= '180000';
+      process.env.GATEWAY_TOTAL_DEADLINE_MS ??= '900000';
+      process.env.GATEWAY_MAX_ACTIVE_REQUESTS ??= '2';
+      process.env.GATEWAY_MAX_QUEUED_REQUESTS ??= '8';
+      process.env.GATEWAY_QUEUE_DEADLINE_MS ??= '30000';
+      process.env.PROVIDER_STREAM_STALL_TIMEOUT_CUSTOM ??= '120000';
     }
 
     initUpdater({
