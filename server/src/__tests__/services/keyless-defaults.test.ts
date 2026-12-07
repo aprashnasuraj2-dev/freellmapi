@@ -1,7 +1,7 @@
 // #1870: no-key providers are on by default for new installs, limited to what
 // the install's catalog tier lists (free installs only see rows once they are
 // 30 days old; Premium sees the live catalog), and never re-added once removed.
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { initDb, getDb, getSetting, setSetting } from '../../db/index.js';
 import {
   applyKeylessDefaults,
@@ -9,6 +9,7 @@ import {
   dismissAvailableKeylessProviders,
   enableAvailableKeylessProviders,
   keylessPlatformsInCatalog,
+  enrollNewExperimentalKeylessChat,
 } from '../../services/keyless-defaults.js';
 
 // What the free (monthly) catalog lists today: the decision-only HAL-X / AI
@@ -130,5 +131,36 @@ describe('no-key providers by default (#1870)', () => {
       applyCatalogJson(PREMIUM_CATALOG);
       expect(availableKeylessProviders().map(p => p.platform)).toEqual(['aisense', 'halx', 'keenable']);
     });
+  });
+});
+
+
+describe('experimental keyless synchronization', () => {
+  beforeEach(() => {
+    initDb(':memory:');
+    vi.stubEnv('FREELLMAPI_EXPERIMENTAL_CHANNEL', 'freellm-suraj');
+    setSetting('keyless_defaults', 'skip');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  it('enrolls only new chat providers compared with the prior accepted catalog, once', () => {
+    applyCatalogJson({ models: [{ platform: 'kilo', enabled: true }] });
+    const incoming = { models: [{ platform: 'kilo', enabled: true }, { platform: 'ovh', enabled: true }, { platform: 'groq', enabled: true }], searchEngines: [{ platform: 'parallel', enabled: true }] };
+    expect(enrollNewExperimentalKeylessChat(incoming)).toEqual(['ovh']);
+    expect(platforms()).toEqual(['ovh']);
+    getDb().prepare("DELETE FROM api_keys WHERE platform = 'ovh'").run();
+    expect(enrollNewExperimentalKeylessChat(incoming)).toEqual([]);
+    expect(platforms()).toEqual([]);
+  });
+  it('does not silently enroll a baseline on an existing install with no prior catalog', () => {
+    expect(enrollNewExperimentalKeylessChat(FREE_CATALOG)).toEqual([]);
+    expect(enrollNewExperimentalKeylessChat(FREE_CATALOG)).toEqual([]);
+  });
+  it('preserves disabled keys and dismissed choices', () => {
+    applyCatalogJson({ models: [] });
+    setSetting('keyless_notice_dismissed', JSON.stringify(['ovh']));
+    getDb().prepare("INSERT INTO api_keys (platform, label, encrypted_key, iv, auth_tag, status, enabled) VALUES ('kilo', 'mine', 'x', 'y', 'z', 'healthy', 0)").run();
+    expect(enrollNewExperimentalKeylessChat(FREE_CATALOG)).toEqual(['aihorde']);
+    expect(getDb().prepare("SELECT enabled FROM api_keys WHERE platform='kilo'").get()).toEqual({ enabled: 0 });
+    expect(platforms()).toEqual(['aihorde', 'kilo']);
   });
 });
