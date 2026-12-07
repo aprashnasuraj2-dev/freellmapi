@@ -71,7 +71,15 @@ export interface CustomModelSyncResult {
 
 /** Sync every configured custom endpoint once. Exported so tests (and an admin
  *  that wants a manual pass) can run it directly without waiting for the timer. */
-export async function runCustomModelSync(db: Db): Promise<CustomModelSyncResult> {
+const pendingCustomSync = new WeakMap<Db, Promise<CustomModelSyncResult>>();
+export function runCustomModelSync(db: Db): Promise<CustomModelSyncResult> {
+  const existing = pendingCustomSync.get(db);
+  if (existing) return existing;
+  const run = runCustomModelSyncOnce(db).finally(() => { if (pendingCustomSync.get(db) === run) pendingCustomSync.delete(db); });
+  pendingCustomSync.set(db, run);
+  return run;
+}
+async function runCustomModelSyncOnce(db: Db): Promise<CustomModelSyncResult> {
   const endpoints = listCustomEndpoints(db);
   const result: CustomModelSyncResult = { endpoints: endpoints.length, added: 0, skipped: 0, paidSkipped: 0, tombstoned: 0, nonChatSkipped: 0, failures: [] };
 
