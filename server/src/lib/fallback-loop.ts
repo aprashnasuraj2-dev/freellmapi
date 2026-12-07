@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { currentGatewayDeadline, gatewayTotalExpired } from './gateway-deadline.js';
 import { nextMonthResetAt } from '../services/key-budget.js';
 import { benchCloudflareAccount } from '../services/cloudflare-daily-quota.js';
@@ -35,6 +36,8 @@ import { blockCause } from './block-cause.js';
 import type { BaseBlockCause, BlockCause } from './block-cause.js';
 import {
   recordRequest,
+  recordRequestAttempt,
+  isOpenRouterFreeModel,
   recordTokens,
   setCooldown,
   getActiveCooldownsForKeys,
@@ -856,6 +859,10 @@ export function recordAuthFailure(route: RouteResult, state: FallbackState): voi
  * clear the model's 429 penalty. `rateLimitTokens` is whatever the surface metered
  * (the provider's usage.total_tokens for non-stream, an estimate for stream).
  */
+// Only the active dispatch scope can settle its request count. A later attempt
+// may reuse a RouteResult object, so object identity alone is not a ledger.
+const freeAttemptAccounting = new AsyncLocalStorage<{ route: RouteResult; recorded: boolean }>();
+
 export function recordUpstreamSuccess(route: RouteResult, rateLimitTokens: number, state?: FallbackState): void {
   // A tool-carrying request that was served proves two things (#1230): this
   // model does handle tools, and the request itself was well-formed, so the
@@ -866,7 +873,11 @@ export function recordUpstreamSuccess(route: RouteResult, rateLimitTokens: numbe
     clearToolRejections(winner);
     for (const tk of state.toolRejects ?? []) if (tk !== winner) benchForTools(tk);
   }
-  recordRequest(route.platform, route.modelId, route.keyId);
+  const accounting = freeAttemptAccounting.getStore();
+  if (accounting?.route !== route || !accounting.recorded) {
+    recordRequest(route.platform, route.modelId, route.keyId);
+    if (accounting?.route === route) accounting.recorded = true;
+  }
   recordTokens(route.platform, route.modelId, route.keyId, rateLimitTokens);
   recordSuccess(route.modelDbId);
   // A served request proves the model+key can complete: the empty-completion
@@ -1896,6 +1907,7 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     let hedgeTimer: NodeJS.Timeout | undefined;
     let silentTimer: NodeJS.Timeout | undefined;
     let silentCapFired = false;
+    let freeAttempt: { route: RouteResult; recorded: boolean } | undefined;
     // Once settled (activity, commit, budget abort) the cap never re-arms for
     // this attempt; it arms at most once, on the first opened upstream stream.
     let silentSettled = false;
@@ -2028,7 +2040,11 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
       // otherwise the global proxy / direct path applies as before. The URL
       // arrives already decrypted on the route (services/router.ts), so an
       // attempt costs nothing extra — no query, no decrypt.
-      outcome = await withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge })));
+      const dispatch = () => withKeyProxy(route.proxyUrl, () => runWithUpstreamWatch(upstreamWatch, () => hooks.dispatch(route, attempt, { disarmHedge })));
+      if (isOpenRouterFreeModel(route.platform, route.modelId)) {
+        freeAttempt = { route, recorded: false };
+        outcome = await freeAttemptAccounting.run(freeAttempt, dispatch);
+      } else outcome = await dispatch();
     } catch (err: any) {
       // Client-caused abort: the composed fetch signal fired because OUR
       // client hung up mid-attempt (see newClientAbortError). Not a
@@ -2187,7 +2203,16 @@ async function runFallbackLoopAttempts(hooks: FallbackHooks, trace: RequestTrace
     } finally {
       if (hedgeTimer) clearTimeout(hedgeTimer);
       if (silentTimer) clearTimeout(silentTimer);
-      route.release?.();
+      // The upstream counts failed free requests too. Settle once before
+      // releasing the provisional lease, even on abort or committed-stream
+      // failure. A dispatch that failed locally is conservatively charged;
+      // routing/deadline rejection before dispatch is not charged.
+      try {
+        if (freeAttempt && !freeAttempt.recorded) {
+          recordRequestAttempt(route.platform, route.modelId, route.keyId);
+          freeAttempt.recorded = true;
+        }
+      } finally { route.release?.(); }
     }
   }
 
