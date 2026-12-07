@@ -138,3 +138,39 @@ export function dismissAvailableKeylessProviders(db: Db = getDb()): void {
   for (const p of availableKeylessProviders(db)) next.add(p.platform);
   setSetting(SETTING_DISMISSED, JSON.stringify([...next].sort()));
 }
+
+
+// Experimental channel only. Track newly offered keyless chat platforms, not
+// every refresh. Initialize the ledger from the previously applied catalog on
+// upgrade so a previously removed provider never silently reappears.
+const EXPERIMENTAL_SEEN = 'suraj_keyless_chat_seen';
+export function enrollNewExperimentalKeylessChat(catalog: CatalogRows, db: Db = getDb()): string[] {
+  if (process.env.FREELLMAPI_EXPERIMENTAL_CHANNEL !== 'freellm-suraj') return [];
+  const chatPlatforms = (source: CatalogRows | null) => keylessPlatformsInCatalog({ models: source?.models ?? [] });
+  const offered = chatPlatforms(catalog);
+  const previous = getSetting(EXPERIMENTAL_SEEN);
+  let seen: Set<string>;
+  if (previous === undefined || previous === null) {
+    seen = new Set(chatPlatforms(appliedCatalog(db)));
+    // Existing installs may have deleted a provider before this ledger existed.
+    // Establish a baseline, then only enroll later newly published platforms.
+    for (const platform of offered) seen.add(platform);
+  } else {
+    try {
+      const parsed: unknown = JSON.parse(previous);
+      if (!Array.isArray(parsed) || parsed.some(p => typeof p !== 'string')) throw Error('Invalid seen ledger');
+      seen = new Set(parsed);
+    } catch {
+      seen = new Set(offered);
+    }
+  }
+  const existing = platformsWithKeys(db);
+  const hidden = dismissed();
+  const toAdd = offered.filter(p => !seen.has(p) && !existing.has(p) && !hidden.has(p) && p !== 'sttai');
+  db.transaction(() => {
+    for (const platform of toAdd) addSentinelKey(db, platform);
+    for (const platform of offered) seen.add(platform);
+    setSetting(EXPERIMENTAL_SEEN, JSON.stringify([...seen].sort()));
+  })();
+  return toAdd;
+}
