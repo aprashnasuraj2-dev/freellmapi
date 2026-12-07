@@ -9,6 +9,11 @@ publish: null
 extraMetadata:
   name: freellm-suraj
   version: 1.0.0-experimental.1
+extraResources:
+  - from: client-dist
+    to: client-dist
+  - from: scripts/setup-chatgpt-plan.ps1
+    to: setup-chatgpt-plan.ps1
 win:
   target:
     - target: nsis
