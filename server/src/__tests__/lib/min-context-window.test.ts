@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   MIN_CONTEXT_WINDOW_SETTING,
   MIN_CONTEXT_WINDOW_PRESETS,
@@ -10,10 +10,12 @@ import { initDb, getDb, setSetting, getSetting } from '../../db/index.js';
 beforeEach(() => {
   process.env.ENCRYPTION_KEY = '0'.repeat(64);
   initDb(':memory:');
+  vi.stubEnv('REQUIRE_KNOWN_CONTEXT_WINDOW', '0');
 });
 
 afterEach(() => {
   getDb().prepare('DELETE FROM settings WHERE key = ?').run(MIN_CONTEXT_WINDOW_SETTING);
+  vi.unstubAllEnvs();
 });
 
 describe('minContextWindowFloor', () => {
@@ -61,6 +63,18 @@ describe('passesContextWindowFloor', () => {
     setSetting(MIN_CONTEXT_WINDOW_SETTING, '1m');
     expect(passesContextWindowFloor(null)).toBe(true);
     expect(passesContextWindowFloor(undefined)).toBe(true);
+  });
+
+  it('excludes unknown windows only when a floor and strict mode are both enabled', () => {
+    vi.stubEnv('REQUIRE_KNOWN_CONTEXT_WINDOW', '1');
+    expect(passesContextWindowFloor(null)).toBe(true);
+    setSetting(MIN_CONTEXT_WINDOW_SETTING, '128k');
+    expect(passesContextWindowFloor(null)).toBe(false);
+    expect(passesContextWindowFloor(undefined)).toBe(false);
+    expect(passesContextWindowFloor(4096)).toBe(false);
+    expect(passesContextWindowFloor(131072)).toBe(true);
+    vi.stubEnv('REQUIRE_KNOWN_CONTEXT_WINDOW', '0');
+    expect(passesContextWindowFloor(null)).toBe(true);
   });
 
   it('rejects models strictly below the floor', () => {

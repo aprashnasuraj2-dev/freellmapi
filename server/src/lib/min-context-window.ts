@@ -25,9 +25,7 @@ export const MIN_CONTEXT_WINDOW_PRESETS: Record<string, number> = {
 };
 
 /** The configured pool floor in tokens, or null when disabled ('off'/unset).
- *  A null context_window on a model means "unknown" and is NEVER filtered —
- *  the same convention fitsContextWindow uses, so models the catalog has no
- *  window for can't be silently mass-excluded by a typo'd floor. */
+ *  An unknown window passes by default; the optional strict floor excludes it. */
 export function minContextWindowFloor(): number | null {
   let raw: string | undefined;
   try {
@@ -45,10 +43,10 @@ export function minContextWindowFloor(): number | null {
 }
 
 /** True when a model with this advertised window may serve at all under the
- *  configured floor. Unknown windows (null/undefined) always pass. */
+ *  configured floor. Unknown windows pass unless strict floor enforcement is enabled. */
 export function passesContextWindowFloor(contextWindow: number | null | undefined): boolean {
   const floor = minContextWindowFloor();
   if (floor == null) return true;
-  if (contextWindow == null) return true;
+  if (contextWindow == null) return process.env.REQUIRE_KNOWN_CONTEXT_WINDOW?.trim() !== '1';
   return contextWindow >= floor;
 }

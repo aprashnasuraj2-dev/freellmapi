@@ -290,6 +290,15 @@ describe('exhaustedRetryError honest terminal statuses', () => {
 // ── routingExhaustionBody: zero attempts ran ─────────────────────────────────
 
 describe('routingExhaustionBody (router gave up before any upstream was tried)', () => {
+  it('reports strict unknown-context admission failures as 422 rather than quota exhaustion', () => {
+    const body = routingExhaustionBody({
+      status: 429,
+      diagnostics: ['custom/local: unknown context window under strict floor'],
+    });
+    expect(body.status).toBe(422);
+    expect(body.message).toContain('context');
+    expect(body.retryAtMs).toBeUndefined();
+  });
   it('empty chain / no diagnostics → 503 no_providers_configured', () => {
     const body = routingExhaustionBody({ message: 'All models exhausted.', status: 429, diagnostics: [] });
     expect(body.status).toBe(503);

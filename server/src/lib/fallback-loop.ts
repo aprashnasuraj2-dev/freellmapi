@@ -1379,7 +1379,7 @@ function formatClassBreakdown(attempts: readonly AttemptRecord[]): string {
 //     expiry as retryAtMs.
 //   - anything else (capability filters like vision/tools, mixed reasons) →
 //     the router's status (429) with a generic routing_exhausted code.
-type RoutingDiagClass = 'config' | 'too_large' | 'time_bound' | 'monthly_budget' | 'no_vision' | 'no_tools' | 'no_structured' | 'other';
+type RoutingDiagClass = 'config' | 'too_large' | 'time_bound' | 'monthly_budget' | 'no_vision' | 'no_tools' | 'no_structured' | 'unknown_context' | 'other';
 
 function classifyRoutingDiagLine(line: string): RoutingDiagClass {
   const l = line.toLowerCase();
@@ -1387,6 +1387,7 @@ function classifyRoutingDiagLine(line: string): RoutingDiagClass {
   if (l.endsWith(': no vision support')) return 'no_vision';
   if (l.endsWith(': no tool-calling support')) return 'no_tools';
   if (l.endsWith(': platform drops response_format')) return 'no_structured';
+  if (l.endsWith(': unknown context window under strict floor')) return 'unknown_context';
   // "< estimated" first: the tpm_limit-too-small line also contains 'tpm',
   // which would otherwise misread as a transient window.
   if (l.includes('< estimated')) return 'too_large';
@@ -1497,6 +1498,13 @@ export function routingExhaustionBody(routeErr: any): ExhaustionBody {
     };
   }
 
+  if (classes.includes('unknown_context') && classes.every(c => c === 'unknown_context' || c === 'too_large' || c === 'config')) {
+    return {
+      kind: 'bad_request', status: 422, type: 'invalid_request_error', code: 'routing_exhausted',
+      message: 'No available model meets the configured context requirements. Some models have no advertised context window; verify their context or change the strict floor setting.',
+    };
+  }
+
   if (classes.every(c => c === 'too_large' || c === 'config') && classes.includes('too_large')) {
     return {
       kind: 'context_too_large',
@@ -1507,7 +1515,7 @@ export function routingExhaustionBody(routeErr: any): ExhaustionBody {
     };
   }
 
-  if (classes.every(c => c === 'no_vision' || c === 'no_tools' || c === 'no_structured' || c === 'too_large' || c === 'config')) {
+  if (classes.every(c => c === 'no_vision' || c === 'no_tools' || c === 'no_structured' || c === 'too_large' || c === 'unknown_context' || c === 'config')) {
     return {
       kind: 'bad_request',
       status: 422,

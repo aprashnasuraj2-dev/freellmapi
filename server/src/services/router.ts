@@ -2029,7 +2029,7 @@ function getModelChainRow(db: Db, modelDbId: number): ChainRow | undefined {
 export const CONTEXT_WINDOW_SAFETY_FACTOR = 1.25;
 
 /** True when `estimatedTokens` fits the RAW advertised window (null window =
- * unknown, never filtered — same convention as the auto-router). This is the
+ * unknown, subject to the optional strict floor). This is the
  * comparison /v1/models publishes and the soft-preference fallback tier.
  * The operator's min-context-window floor applies here too: the fallback tier
  * must not reintroduce a model the floor excluded from the main chain. */
@@ -2044,7 +2044,7 @@ export function fitsContextWindowStrict(contextWindow: number | null | undefined
  * is already an exact count and is added UNSCALED (#956 review). Also enforces
  * the operator's min-context-window floor (lib/min-context-window.ts): a model
  * below the configured preset is excluded from every chain, while an unknown
- * window (null) always passes. */
+ * window (null) passes unless the strict floor is enabled. */
 export function fitsContextWindow(_platform: string, contextWindow: number | null | undefined, estimatedTokens: number, exactOutputReserve = 0): boolean {
   if (!passesContextWindowFloor(contextWindow)) return false;
   if (contextWindow == null) return true;
@@ -2646,6 +2646,10 @@ export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, pre
     // model is too small, the loop falls through and the caller gets the normal
     // "all models exhausted" error rather than a wasted sweep.
     if (!fitsContextWindowStrict(entry.context_window, estimatedTokens)) {
+      if (entry.context_window == null) {
+        diag.push(`${label}: unknown context window under strict floor`);
+        continue;
+      }
       // Keep the `< estimated` substring — summarizeExhaustion buckets prompt
       // overflow off it. Emit the EFFECTIVE number so the line doesn't read as
       // false (#956 review): e.g. `context 131072 < estimated 106000 x1.25 = 132500`.
