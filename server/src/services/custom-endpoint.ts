@@ -63,7 +63,9 @@ export function customEndpointSecrets(db: Db, baseUrl: string): Array<{ id: numb
 // (#2207). A label only names a key row when that row is created; renaming is
 // PATCH /api/keys/:id.
 function touch(db: Db, id: number): void {
-  db.prepare("UPDATE api_keys SET status = 'unknown', enabled = 1 WHERE id = ?").run(id);
+  // Registration is not activation. Preserve both the enabled flag and a
+  // disabled credential's stored diagnostics until explicit operator action.
+  db.prepare("UPDATE api_keys SET status = 'unknown' WHERE id = ? AND enabled = 1").run(id);
 }
 
 /**
@@ -132,8 +134,8 @@ export function setCustomEndpointGroup(db: Db, keyId: number, label: string | nu
 /**
  * Resolve the api_keys row a custom-endpoint registration should bind to,
  * creating or updating it as needed. Never destroys a stored credential:
- *  - no key submitted        → reuse the endpoint's first key (re-enable only)
- *  - a key already on record  → re-enable that row (label untouched, #2207)
+ *  - no key submitted        → reuse the endpoint's first key (preserve enabled state)
+ *  - a key already on record  → reuse that row (label and enabled state untouched)
  *  - a new key, placeholder-only endpoint → replace the placeholder in place
  *  - a new key, endpoint already has one → INSERT a second credential (#619)
  *
@@ -177,7 +179,7 @@ export function resolveCustomEndpointKey(
     db.prepare(`
       UPDATE api_keys
          SET label = COALESCE(?, label), encrypted_key = ?, iv = ?, auth_tag = ?,
-             status = 'unknown', enabled = 1
+             status = 'unknown'
        WHERE id = ?
     `).run(label ?? null, encrypted, iv, authTag, target.id);
     return { keyId: target.id, storedKey: providedKey, created: false };
