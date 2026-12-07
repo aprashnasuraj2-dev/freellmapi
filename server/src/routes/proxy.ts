@@ -1,5 +1,5 @@
 import { withGatewayDeadlineSignal, gatewayTotalExpired, throwIfGatewayTotalExpired } from '../lib/gateway-deadline.js';
-import { isLocalOnly } from '../lib/local-only-policy.js';
+import { isRestrictedInference } from '../lib/local-only-policy.js';
 import { listSpecialists, serveSpecialist } from '../services/specialist-text.js';
 import crypto from 'crypto';
 import { Router } from 'express';
@@ -287,7 +287,7 @@ export function sessionIdentityMessages(messages: ChatMessage[]): ChatMessage[] 
 }
 
 function getSessionKey(messages: ChatMessage[], sessionIdHeader?: string, strategyKey?: string): string {
-  if (isLocalOnly()) return '';
+  if (isRestrictedInference()) return '';
   if (sessionIdHeader) {
     return strategyKey ? `hdr:${sessionIdHeader}::${strategyKey}` : `hdr:${sessionIdHeader}`;
   }
@@ -2290,7 +2290,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   // behaves like a normal model from the client's side — just K+1x the tokens.
   // Image requests run on vision-capable panel members; tool requests run on
   // tool-capable members and return the first structured tool call directly.
-  if (isFusionModel(requestedModel) && isLocalOnly()) {
+  if (isFusionModel(requestedModel) && isRestrictedInference()) {
     res.status(403).json({ error: { type: 'invalid_request_error', code: 'local_policy_unsupported', message: 'Fusion is not enabled for local-only requests.' } });
     return;
   }
@@ -2569,7 +2569,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   // are deliberate client choices; injecting "you are taking over" there would
   // be semantically wrong.
   const isAutoRouted = !requestedModel || isAutoModel(requestedModel);
-  const handoffMode = isAutoRouted && !isLocalOnly() ? getContextHandoffMode() : ('off' as const);
+  const handoffMode = isAutoRouted && !isRestrictedInference() ? getContextHandoffMode() : ('off' as const);
   const rawSessionKey = handoffMode !== 'off' ? getSessionKey(sessionMessages, sessionIdHeader, strategyKey) : '';
   const sessionKey = callerScopedSessionKey(auth, rawSessionKey);
   if (handoffMode !== 'off' && sessionKey) {
