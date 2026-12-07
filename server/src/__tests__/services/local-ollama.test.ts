@@ -8,6 +8,8 @@ import { runCustomModelSync } from '../../services/custom-model-sync.js';
 import { registerCustomModels } from '../../services/custom-model-register.js';
 import { clearAllCooldowns, resetLeases, resetKeyLocalityCache } from '../../services/ratelimit.js';
 import { localOllamaSlot } from '../../lib/local-ollama-slot.js';
+import { clearAllPenalties } from '../../services/router.js';
+import { resetModelFailureWindows } from '../../lib/fallback-loop.js';
 
 const DIGEST = 'a'.repeat(64);
 const TAG = 'qwen3:4b';
@@ -107,6 +109,10 @@ describe('native Ollama dashboard integration', () => {
     // Each in-memory DB reuses numeric key IDs; runtime maps outlive it.
     // Clear the previous fixture's cooldowns before registering new keys.
     clearAllCooldowns();
+    // Prior fixture model IDs are also reused, so their ranking penalties
+    // and failure windows must not determine the next fixture's route order.
+    clearAllPenalties();
+    resetModelFailureWindows();
     resetLeases();
     resetKeyLocalityCache();
     const token = mintDashboardToken();
