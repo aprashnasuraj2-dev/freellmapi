@@ -6,6 +6,7 @@ import { getDb, initDb, getUnifiedApiKey } from '../../db/index.js';
 import { mintDashboardToken } from '../helpers/auth.js';
 import { runCustomModelSync } from '../../services/custom-model-sync.js';
 import { registerCustomModels } from '../../services/custom-model-register.js';
+import { clearAllCooldowns, resetLeases, resetKeyLocalityCache } from '../../services/ratelimit.js';
 import { localOllamaSlot } from '../../lib/local-ollama-slot.js';
 
 const DIGEST = 'a'.repeat(64);
@@ -103,6 +104,11 @@ describe('native Ollama dashboard integration', () => {
   async function withDashboard(run: (post: (path: string, body: unknown, token?: string, headers?: Record<string, string>, signal?: AbortSignal) => Promise<Response>, token: string) => Promise<void>) {
     vi.stubEnv('ENCRYPTION_KEY', '0'.repeat(64));
     initDb(':memory:');
+    // Each in-memory DB reuses numeric key IDs; runtime maps outlive it.
+    // Clear the previous fixture's cooldowns before registering new keys.
+    clearAllCooldowns();
+    resetLeases();
+    resetKeyLocalityCache();
     const token = mintDashboardToken();
     const app = createApp();
     const server = app.listen(0, '127.0.0.1');
