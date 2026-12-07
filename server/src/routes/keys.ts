@@ -258,6 +258,14 @@ function splitRawKey(rawKey: string) {
   };
 }
 
+function isStagedCredential(platform: string, secret: string): boolean {
+  const staged = getDb().prepare('SELECT encrypted_key, iv, auth_tag FROM api_keys WHERE platform = ? AND activation_required = 1')
+    .all(platform) as { encrypted_key: string; iv: string; auth_tag: string }[];
+  return staged.some(row => {
+    try { return decrypt(row.encrypted_key, row.iv, row.auth_tag) === secret; } catch { return false; }
+  });
+}
+
 function insertImportedKey(platform: (typeof PLATFORMS)[number], keyName: string, keyValue: string) {
   if (platform === 'custom') {
     throw new Error('Custom providers must be added with a base URL');
@@ -267,6 +275,7 @@ function insertImportedKey(platform: (typeof PLATFORMS)[number], keyName: string
   }
 
   const db = getDb();
+  if (isStagedCredential(platform, keyValue.trim())) throw new Error('Credential already staged. Activate it individually in Keys.');
   const { encrypted, iv, authTag } = encrypt(keyValue.trim());
   db.prepare(`
     INSERT INTO api_keys (platform, label, encrypted_key, iv, auth_tag, status, enabled)
@@ -887,11 +896,7 @@ keysRouter.post('/', (req: Request, res: Response) => {
 
   // The legacy add form must not create an enabled duplicate of a key
   // that the operator deliberately staged in the official connection center.
-  const staged = db.prepare('SELECT id, encrypted_key, iv, auth_tag FROM api_keys WHERE platform = ? AND activation_required = 1')
-    .all(platform) as { id: number; encrypted_key: string; iv: string; auth_tag: string }[];
-  if (staged.some(row => {
-    try { return decrypt(row.encrypted_key, row.iv, row.auth_tag) === keyToStore; } catch { return false; }
-  })) {
+  if (isStagedCredential(platform, keyToStore)) {
     res.status(409).json({ error: { message: 'Credential already staged. Activate that credential individually in Keys.' } });
     return;
   }
