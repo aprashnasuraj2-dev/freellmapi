@@ -48,6 +48,20 @@ describe('bounded gateway admission', () => {
     release(await later)();
     expect(await q.acquire(controller.signal)).toEqual({ kind: 'aborted' });
   });
+  it('never admits a waiter whose monotonic deadline has passed, even before its timer runs', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+    try {
+      const q = new GatewayQueue({ active: 1, pending: 2, waitMs: 1000 });
+      const first = release(await q.acquire(new AbortController().signal));
+      const expired = q.acquire(new AbortController().signal);
+      now.mockReturnValue(1001);
+      const later = q.acquire(new AbortController().signal);
+      now.mockReturnValue(1100);
+      first();
+      expect(await expired).toEqual({ kind: 'timeout' });
+      release(await later)();
+    } finally { now.mockRestore(); }
+  });
   it('handles ten simultaneous clients within configured queue capacity', async () => {
     const q = new GatewayQueue({ active: 2, pending: 8, waitMs: 5000 });
     let current = 0;
@@ -69,8 +83,12 @@ describe('bounded gateway admission', () => {
     vi.stubEnv('GATEWAY_TOTAL_DEADLINE_MS', '1000');
     const app = express();
     app.use(markGatewayIngress, express.json(), gatewayDeadlineMiddleware, localOnlyMiddleware);
-    app.use('/v1', createGatewayQueueMiddleware(req => req.headers.authorization === 'Bearer fixture',
-      { active: 1, pending: 2, waitMs: 100 }));
+    let queuedSeen!: () => void;
+    const queuedReady = new Promise<void>(resolve => { queuedSeen = resolve; });
+    app.use('/v1', createGatewayQueueMiddleware(req => {
+      if (req.body.queued) queuedSeen();
+      return req.headers.authorization === 'Bearer fixture';
+    }, { active: 1, pending: 2, waitMs: 150 }));
     let releaseFirst!: () => void;
     let firstStarted!: () => void;
     const firstReady = new Promise<void>(resolve => { firstStarted = resolve; });
@@ -99,9 +117,12 @@ describe('bounded gateway admission', () => {
       expect(queued.status).toBe(504);
       expect((await queued.json()).error.code).toBe('gateway_queue_deadline_exceeded');
       expect(hits).toBe(1);
+      const admittedLater = post({ queued: true }, true);
+      await queuedReady;
       releaseFirst();
       expect(await (await first).json()).toEqual({ local: false, deadline: true });
-      expect(await (await post({}, true)).json()).toEqual({ local: true, deadline: true });
+      expect(await (await admittedLater).json()).toEqual({ local: true, deadline: true });
+      expect(hits).toBe(2);
     } finally {
       releaseFirst();
       server.closeAllConnections();
