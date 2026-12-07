@@ -35,6 +35,7 @@ import { ConversationSidebar } from '@/components/playground/conversation-sideba
 import { ChatGPTPlanPanel } from '@/components/playground/chatgpt-plan-panel'
 import { ExperimentLab } from '@/components/playground/experiment-lab'
 import { ExperimentalSessionPanel } from '@/components/playground/experimental-session-panel'
+import { FreeResourcePanel } from '@/components/playground/free-resource-panel'
 import { SettingsRail } from '@/components/playground/settings-rail'
 import { LiquidComposer } from '@/components/playground/liquid-composer'
 import { SearchSources } from '@/components/playground/search-sources'
@@ -1137,6 +1138,7 @@ export default function PlaygroundPage() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <ExperimentalSessionPanel />
+        <FreeResourcePanel />
         <ChatGPTPlanPanel />
         <ExperimentLab apiKey={keyData?.apiKey} />
         <div ref={transcriptRef} className="min-h-0 flex-1 overflow-y-auto p-6">
