@@ -383,7 +383,7 @@ export function isOpenRouterFreeModel(platform: string, modelId: string): boolea
 function openRouterFreeDailyCap(): number {
   const raw = process.env.OPENROUTER_FREE_DAILY_REQUEST_CAP;
   const value = raw === undefined ? 50 : Number(raw);
-  // Higher allowance is operator-declared, not verified by this gateway.
+  // This is an operator ceiling, not evidence of higher account entitlement.
   return Number.isSafeInteger(value) && value >= 1 && value <= 1000 ? value : 50;
 }
 
@@ -430,8 +430,8 @@ function canUseOpenRouterFreePool(accountKeys: readonly number[], now: number): 
       break;
     }
   }
-  if (persisted.daily + pendingDaily + inFlight >= openRouterFreeDailyCap()
-    || persisted.minute + pendingMinute + inFlight >= 20) return false;
+  const dailyUsage = persisted.daily + pendingDaily + inFlight;
+  if (dailyUsage >= openRouterFreeDailyCap() || persisted.minute + pendingMinute + inFlight >= 20) return false;
 
   // The authenticated daily counter includes activity outside this gateway.
   // Reconcile the latest observation per declared credential against ALL
@@ -440,18 +440,21 @@ function canUseOpenRouterFreePool(accountKeys: readonly number[], now: number): 
   const observed = withDb(db => {
     const placeholders = accountKeys.map(() => '?').join(',');
     const rows = db.prepare(`
-      SELECT remaining_value AS remaining, observed_at AS observedAt, reset_at AS resetAt
+      SELECT limit_value AS quotaLimit, remaining_value AS remaining, observed_at AS observedAt, reset_at AS resetAt
         FROM provider_quota_state
        WHERE platform = 'openrouter' AND quota_pool_key = ? AND metric = 'requests'
          AND source = 'quota_api' AND key_id IN (${placeholders})
-    `).all(OPENROUTER_FREE_DAILY_POOL, ...accountKeys) as { remaining: number | null; observedAt: string; resetAt: string | null }[];
+    `).all(OPENROUTER_FREE_DAILY_POOL, ...accountKeys) as { quotaLimit: number | null; remaining: number | null; observedAt: string; resetAt: string | null }[];
+    let verifiedLimit: number | undefined;
     for (const row of rows) {
       const reset = Date.parse(row.resetAt ?? '');
       if (Number.isFinite(reset) && reset <= now) continue;
       const utc = row.observedAt.replace(' ', 'T');
       const at = Date.parse(utc.endsWith('Z') ? utc : utc + 'Z');
       if (!Number.isFinite(reset) || !Number.isFinite(at) || at < dayStart || at > now
-        || row.remaining === null || !Number.isSafeInteger(row.remaining) || row.remaining < 0) return false;
+        || row.quotaLimit === null || !Number.isSafeInteger(row.quotaLimit) || row.quotaLimit < 0
+        || row.remaining === null || !Number.isSafeInteger(row.remaining) || row.remaining < 0 || row.remaining > row.quotaLimit) return false;
+      verifiedLimit = Math.min(verifiedLimit ?? row.quotaLimit, row.quotaLimit);
       const local = db.prepare(`
         SELECT COUNT(*) AS used FROM rate_limit_usage
          WHERE platform = 'openrouter' AND kind = 'request'
@@ -462,7 +465,9 @@ function canUseOpenRouterFreePool(accountKeys: readonly number[], now: number): 
       // conservative choice. In-flight work may likewise already be observed.
       if (local.used + pendingDaily + inFlight >= row.remaining) return false;
     }
-    return true;
+    // A global setting cannot confer an account upgrade. Missing or expired
+    // evidence permits at most the published base allowance of 50.
+    return dailyUsage < Math.min(openRouterFreeDailyCap(), verifiedLimit ?? 50);
   });
   return observed === true;
 }
