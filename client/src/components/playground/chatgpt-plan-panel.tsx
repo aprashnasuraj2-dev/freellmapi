@@ -5,6 +5,7 @@ type Session = { available: boolean; status: string; sharing: boolean; account: 
 type Model = { slug: string; displayName: string }
 interface Bridge {
   status(): Promise<Session>
+  setup?(): Promise<void>
   connect(): Promise<Session>
   models(): Promise<Model[]>
   run(model: string, input: string): Promise<{ text: string }>
@@ -52,9 +53,11 @@ export function ChatGPTPlanPanel() {
       <summary className="cursor-pointer font-medium">ChatGPT plan · Local experimental Playground</summary>
       <div className="mt-3 space-y-3 max-h-[60vh] overflow-auto">
         <p className="text-xs text-muted-foreground">Separate from OpenAI API keys and gateway routing. Prompts are sent to OpenAI only after native confirmation. No external client access, automatic retries, or paid fallback. This panel does not save prompts to the gateway conversation database.</p>
-        {!session?.available && <p className="text-xs">The optional official DevKit runtime and protected OS storage must be configured on this desktop. See docs/experimental-chatgpt-plan.md in the repository.</p>}
+        {!session?.available && <p className="text-xs">Install the optional official DevKit and use protected OS storage. On freellm-suraj for Windows, reveal the setup script, review it and run it yourself in PowerShell. Restart the app after setup.</p>}
         <p role="status">{session?.status ?? 'Checking connection…'}{session?.account ? ' · ' + session.account : ''}{authorized ? ' · ChatGPT plan usage enabled' : ''}</p>
         <div className="flex flex-wrap gap-2 items-center">
+          {!session?.available && bridge.setup && <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform(async () => { await bridge.setup?.() })}>Show Windows setup script</Button>}
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform(async () => { setSession(await bridge.status()) })}>Refresh connection</Button>
           <Button size="sm" variant="outline" disabled={busy || !session?.available} onClick={() => void perform(async () => {
             clearModelSelection()
             setSession(await bridge.connect())
