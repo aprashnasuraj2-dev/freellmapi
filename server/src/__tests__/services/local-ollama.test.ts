@@ -15,6 +15,8 @@ let resident = false;
 let generationCount = 0;
 let chatCount = 0;
 let primaryCalls: Map<string, number>;
+let primarySuccess = false;
+let proxyCalls = 0;
 let lastChatAuthorization: string | undefined;
 let generationBody: Record<string, unknown>;
 let currentDigest = DIGEST;
@@ -26,6 +28,8 @@ beforeEach(async () => {
   generationCount = 0;
   chatCount = 0;
   primaryCalls = new Map();
+  primarySuccess = false;
+  proxyCalls = 0;
   lastChatAuthorization = undefined;
   generationBody = {};
   currentDigest = DIGEST;
@@ -36,6 +40,12 @@ beforeEach(async () => {
     for await (const part of req) chunks.push(Buffer.from(part));
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
     const reply = (value: unknown) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)); };
+    if (req.url?.startsWith('http://') || req.url?.startsWith('https://')) {
+      proxyCalls++;
+      res.statusCode = 502;
+      reply({ error: 'unexpected proxy request' });
+      return;
+    }
     if (redirect) { res.writeHead(302, { Location: '/api/generate' }); res.end(); return; }
     if (req.url === '/api/tags') {
       reply({ models: [{ ...LOCAL, digest: currentDigest }, { model: 'qwen:cloud', digest: DIGEST, size: 100 }, { model: 'remote-tag', digest: DIGEST, size: 100, remote_host: 'https://example.invalid' }, { model: 'unknown', size: 200 }] });
@@ -45,6 +55,12 @@ beforeEach(async () => {
       reply({ details: { format: 'gguf' }, capabilities: ['completion', 'tools'], model_info: { 'general.architecture': 'qwen3', 'qwen3.context_length': 32768 } });
     } else if (req.url?.startsWith('/primary/') && req.url.endsWith('/v1/chat/completions')) {
       primaryCalls.set(req.url, (primaryCalls.get(req.url) ?? 0) + 1);
+      if (primarySuccess) {
+        reply({ id: 'primary-fixture', object: 'chat.completion', created: 1, model: body.model,
+          choices: [{ index: 0, message: { role: 'assistant', content: 'Primary fixture answer.' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
+        return;
+      }
       res.statusCode = 429;
       res.setHeader('Retry-After', '60');
       reply({ error: { message: 'rate limit reached', type: 'rate_limit_error' } });
@@ -74,7 +90,7 @@ afterEach(async () => {
 });
 
 describe('native Ollama dashboard integration', () => {
-  async function withDashboard(run: (post: (path: string, body: unknown, token?: string) => Promise<Response>, token: string) => Promise<void>) {
+  async function withDashboard(run: (post: (path: string, body: unknown, token?: string, headers?: Record<string, string>) => Promise<Response>, token: string) => Promise<void>) {
     vi.stubEnv('ENCRYPTION_KEY', '0'.repeat(64));
     initDb(':memory:');
     const token = mintDashboardToken();
@@ -83,8 +99,8 @@ describe('native Ollama dashboard integration', () => {
     if (!server.listening) await new Promise<void>(resolve => server.once('listening', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('no dashboard port');
-    const post = (path: string, body: unknown, auth?: string) => fetch('http://127.0.0.1:' + address.port + (path.startsWith('/') ? path : '/api/keys/local-ollama/' + path), {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: 'Bearer ' + auth } : {}), ...(path === '/v1/messages' ? { 'anthropic-version': '2023-06-01' } : {}) }, body: JSON.stringify(body),
+    const post = (path: string, body: unknown, auth?: string, headers?: Record<string, string>) => fetch('http://127.0.0.1:' + address.port + (path.startsWith('/') ? path : '/api/keys/local-ollama/' + path), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: 'Bearer ' + auth } : {}), ...(path === '/v1/messages' ? { 'anthropic-version': '2023-06-01' } : {}), ...headers }, body: JSON.stringify(body),
     });
     try { await run(post, token); } finally {
       server.closeAllConnections();
@@ -144,6 +160,86 @@ describe('native Ollama dashboard integration', () => {
       expect(chatCount).toBe(20);
     });
   }, 30_000);
+
+  it('isolates local-only chat, Messages and Responses from an unchecked primary and replay caches', async () => {
+    await withDashboard(async (post, token) => {
+      resident = true;
+      primarySuccess = true;
+      const registered = await post('register', { models: [{ id: TAG, digest: DIGEST }] }, token);
+      expect(registered.status).toBe(201);
+      const localId = (await registered.json()).models[0].modelDbId;
+      const db = getDb();
+      const addr = fixture.address();
+      if (!addr || typeof addr === 'string') throw new Error('missing fixture port');
+      const base = 'http://127.0.0.1:' + addr.port + '/primary/policy/v1';
+      const primary = registerCustomModels(db, base, 'no-key', 'Unchecked primary', undefined,
+        [{ modelId: 'unchecked-primary', displayName: null, supportsTools: false, supportsVision: false, contextWindow: 4096 }]);
+      const profileResponse = await post('/api/profiles', { name: 'local-policy', empty: true }, token);
+      expect(profileResponse.status).toBe(201);
+      const profile = await profileResponse.json();
+      db.prepare("UPDATE profiles SET routing_strategy = 'priority' WHERE id = ?").run(profile.id);
+      const entry = db.prepare('INSERT INTO profile_models (profile_id, model_db_id, priority, enabled) VALUES (?, ?, ?, 1)');
+      entry.run(profile.id, primary.registered[0]!.modelDbId, 1);
+      entry.run(profile.id, localId, 2);
+      const auth = getUnifiedApiKey();
+      const body = { model: 'auto:local-policy', max_tokens: 64, temperature: 0,
+        messages: [{ role: 'user', content: 'local policy replay isolation fixture' }] };
+      const replay = { 'X-FreeLLM-Cache': 'force', 'Idempotency-Key': 'local-policy-fixture' };
+      const strict = { ...replay, 'X-FreeLLM-Routing-Policy': 'local-only', 'X-FreeLLM-Compress': 'aggressive' };
+      const normal = await post('/v1/chat/completions', body, auth, replay);
+      expect(normal.status, await normal.clone().text()).toBe(200);
+      expect((await normal.json()).choices[0].message.content).toBe('Primary fixture answer.');
+      expect(primaryCalls.get('/primary/policy/v1/chat/completions')).toBe(1);
+      // Same body and same replay headers must not return the previous answer.
+      const local = await post('/v1/chat/completions', body, auth, strict);
+      expect(local.status, await local.clone().text()).toBe(200);
+      expect(local.headers.get('X-FreeLLM-Routing-Policy')).toBe('local-only');
+      expect(local.headers.get('X-FreeLLM-Cache')).not.toBe('HIT');
+      expect(local.headers.get('X-Routed-Via')).toContain(TAG);
+      expect((await local.json()).choices[0].message.content).toBe('Local fixture answer.');
+      const anthropic = await post('/v1/messages', { model: body.model, max_tokens: 64, messages: body.messages }, auth, strict);
+      expect(anthropic.status, await anthropic.clone().text()).toBe(200);
+      expect((await anthropic.json()).content).toEqual(expect.arrayContaining([{ type: 'text', text: 'Local fixture answer.' }]));
+      const responses = await post('/v1/responses', { model: body.model, input: 'local policy Responses fixture', max_output_tokens: 64 }, auth, strict);
+      expect(responses.status, await responses.clone().text()).toBe(200);
+      expect(responses.headers.get('X-Routed-Via')).toContain(TAG);
+      expect(chatCount).toBe(3);
+      expect(lastChatAuthorization).toBeUndefined();
+      expect(primaryCalls.get('/primary/policy/v1/chat/completions')).toBe(1);
+      // Explicit unchecked pins must not silently substitute a local model.
+      const pinned = await post('/v1/chat/completions', { ...body, model: 'unchecked-primary' }, auth, strict);
+      expect(pinned.status).toBe(503);
+      expect((await pinned.json()).error.code).toBe('local_policy_no_route');
+      // A failed local model must not fall back to the unchecked primary.
+      currentDigest = 'b'.repeat(64);
+      const stale = await post('/v1/chat/completions', body, auth, strict);
+      expect(stale.status).not.toBe(200);
+      expect(chatCount).toBe(3);
+      expect(primaryCalls.get('/primary/policy/v1/chat/completions')).toBe(1);
+      // An ordinary request still uses the original cache and not local data.
+      const replayed = await post('/v1/chat/completions', body, auth, replay);
+      expect(replayed.status).toBe(200);
+      expect((await replayed.json()).choices[0].message.content).toBe('Primary fixture answer.');
+      expect(proxyCalls).toBe(0);
+    });
+  }, 30_000);
+
+  it('rejects unsupported local-only routes, invalid policy values and Fusion before dispatch', async () => {
+    await withDashboard(async (post) => {
+      const auth = getUnifiedApiKey();
+      const strict = { 'X-FreeLLM-Routing-Policy': 'local-only' };
+      for (const path of ['/v1/embeddings', '/v1/completions', '/v1/search', '/v1/decisions', '/api/chat', '/v1beta/models/model:generateContent']) {
+        const response = await post(path, {}, auth, strict);
+        expect(response.status, path).toBe(403);
+        expect((await response.json()).error.code).toBe('local_policy_unsupported');
+      }
+      const fusion = await post('/v1/chat/completions', { model: 'fusion', messages: [] }, auth, strict);
+      expect(fusion.status).toBe(403);
+      const invalid = await post('/v1/chat/completions', {}, auth, { 'X-FreeLLM-Routing-Policy': 'local-only, unrestricted' });
+      expect(invalid.status).toBe(400);
+      expect(chatCount + generationCount + primaryCalls.size + proxyCalls).toBe(0);
+    });
+  });
 
   it('persists the exact revision, updates measured context after warm-up, and skips generic discovery', async () => {
     await withDashboard(async (post, token) => {
