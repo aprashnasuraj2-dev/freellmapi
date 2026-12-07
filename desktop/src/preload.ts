@@ -127,6 +127,7 @@ window.addEventListener('DOMContentLoaded', () => {
 // Narrow local-only UI bridge. Neither credentials nor arbitrary URLs cross IPC.
 contextBridge.exposeInMainWorld('__FREEAPI_CHATGPT_PLAN__', {
   status: () => ipcRenderer.invoke('freeapi:chatgpt-status'),
+  setup: () => ipcRenderer.invoke('freeapi:chatgpt-setup'),
   connect: () => ipcRenderer.invoke('freeapi:chatgpt-connect'),
   models: () => ipcRenderer.invoke('freeapi:chatgpt-models'),
   run: (model: string, input: string) => ipcRenderer.invoke('freeapi:chatgpt-run', model, input),
