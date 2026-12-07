@@ -1,12 +1,57 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { getDb } from '../db/index.js';
-import { decrypt } from '../lib/crypto.js';
+import { decrypt, encrypt } from '../lib/crypto.js';
 import { NO_KEY } from '../services/custom-endpoint.js';
 import { OFFICIAL_PROVIDERS, officialProviderForKey, probeOfficialConnection, previewOpenRouterCatalog } from '../services/official-connections.js';
 
 export const officialConnectionsRouter = Router();
 interface KeyMetadata { id: number; platform: string; base_url: string | null; enabled: number; status: string }
 const pending = new Set<number>();
+const stageSchema = z.object({
+  provider: z.enum(['gemini', 'deepseek', 'openai', 'groq', 'nvidia', 'openrouter']),
+  key: z.string().trim().min(1).max(8192),
+  label: z.string().trim().max(80).optional(),
+});
+const stageTargets = {
+  gemini: { platform: 'google', baseUrl: null },
+  deepseek: { platform: 'custom', baseUrl: 'https://api.deepseek.com/v1' },
+  openai: { platform: 'custom', baseUrl: 'https://api.openai.com/v1' },
+  groq: { platform: 'groq', baseUrl: null },
+  nvidia: { platform: 'nvidia', baseUrl: null },
+  openrouter: { platform: 'openrouter', baseUrl: null },
+} as const;
+
+// Store a credential without enabling inference, automatic discovery, or
+// health jobs. Explicit metadata checks are available even while disabled.
+// Activation continues through the existing operator-controlled Keys UI.
+officialConnectionsRouter.post('/stage', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const parsed = stageSchema.safeParse(req.body);
+  if (!parsed.success || parsed.data.key === NO_KEY || /[\u0000-\u001f\u007f]/.test(parsed.data.key)) {
+    res.status(400).json({ error: { message: 'Invalid official provider credential.' } }); return;
+  }
+  const { provider, key, label } = parsed.data;
+  const target = stageTargets[provider];
+  const db = getDb();
+  const rows = db.prepare('SELECT id, platform, base_url, enabled, encrypted_key, iv, auth_tag FROM api_keys WHERE platform = ? ORDER BY id')
+    .all(target.platform) as Array<KeyMetadata & { encrypted_key: string; iv: string; auth_tag: string }>;
+  // Match exact provider identity, including the known official custom
+  // base aliases. Duplicate submission does not disable or re-enable a row.
+  for (const row of rows) {
+    if (officialProviderForKey(row.platform, row.base_url) !== provider) continue;
+    let existing: string;
+    try { existing = decrypt(row.encrypted_key, row.iv, row.auth_tag); } catch { continue; }
+    if (existing === key) {
+      res.status(200).json({ keyId: row.id, provider, enabled: row.enabled === 1, created: false }); return;
+    }
+  }
+  const { encrypted, iv, authTag } = encrypt(key);
+  const safeLabel = label?.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim() || OFFICIAL_PROVIDERS.find(p => p.id === provider)!.name;
+  const inserted = db.prepare("INSERT INTO api_keys (platform, base_url, label, encrypted_key, iv, auth_tag, enabled, status) VALUES (?, ?, ?, ?, ?, ?, 0, 'unknown')")
+    .run(target.platform, target.baseUrl, safeLabel, encrypted, iv, authTag);
+  res.status(201).json({ keyId: Number(inserted.lastInsertRowid), provider, enabled: false, created: true });
+});
 
 officialConnectionsRouter.get('/', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -30,8 +75,8 @@ officialConnectionsRouter.post('/:id/probe', async (req, res) => {
     (KeyMetadata & { encrypted_key: string; iv: string; auth_tag: string }) | undefined;
   const provider = row && officialProviderForKey(row.platform, row.base_url);
   if (!row || !provider) { res.status(404).json({ error: { message: 'Official connection not found.' } }); return; }
-  if (row.enabled !== 1 || pending.has(id)) {
-    res.status(409).json({ error: { message: 'Connection disabled or a probe is already running.' } }); return;
+  if (pending.has(id)) {
+    res.status(409).json({ error: { message: 'A probe is already running.' } }); return;
   }
   let secret: string;
   try { secret = decrypt(row.encrypted_key, row.iv, row.auth_tag); }
@@ -67,8 +112,8 @@ officialConnectionsRouter.post('/:id/catalog-preview', async (req, res) => {
   if (!row || officialProviderForKey(row.platform, row.base_url) !== 'openrouter') {
     res.status(404).json({ error: { message: 'Official OpenRouter connection not found.' } }); return;
   }
-  if (row.enabled !== 1 || pending.has(id)) {
-    res.status(409).json({ error: { message: 'Connection disabled or a check is already running.' } }); return;
+  if (pending.has(id)) {
+    res.status(409).json({ error: { message: 'A check is already running.' } }); return;
   }
   let secret: string;
   try { secret = decrypt(row.encrypted_key, row.iv, row.auth_tag); }

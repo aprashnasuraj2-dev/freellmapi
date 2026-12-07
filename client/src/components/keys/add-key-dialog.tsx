@@ -42,7 +42,7 @@ export function AddKeyDialog({ open, onOpenChange, initialPlatform }: {
   const [prevOpen, setPrevOpen] = useState(open)
   if (open !== prevOpen) {
     setPrevOpen(open)
-    if (open && initialPlatform) setPane('provider')
+    if (open && initialPlatform) setPane(initialPlatform === 'custom' ? 'custom' : 'provider')
   }
 
   return (

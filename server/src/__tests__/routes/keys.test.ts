@@ -100,6 +100,42 @@ describe('Keys API', () => {
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM media_models WHERE platform=?').get(platform)).toEqual({ n: 0 });
   });
 
+  it.each(['gemini', 'deepseek', 'openai', 'groq', 'nvidia', 'openrouter'])('stages %s without enabling inference or adding models', async provider => {
+    const db = getDb();
+    const before = db.prepare('SELECT COUNT(*) AS n FROM models').get();
+    const secret = 'fixture-key-not-real-' + provider;
+    const staged = await request(app, 'POST', '/api/keys/official-connections/stage', { provider, key: secret });
+    expect(staged.status).toBe(201);
+    expect(staged.body).toMatchObject({ provider, enabled: false, created: true });
+    expect(JSON.stringify(staged.body)).not.toContain(secret);
+    const stored = db.prepare('SELECT enabled, status, encrypted_key, iv, auth_tag FROM api_keys WHERE id = ?').get(staged.body.keyId) as
+      { enabled: number; status: string; encrypted_key: string; iv: string; auth_tag: string };
+    expect(stored).toMatchObject({ enabled: 0, status: 'unknown' });
+    expect(stored.encrypted_key).not.toContain(secret);
+    expect(decrypt(stored.encrypted_key, stored.iv, stored.auth_tag)).toBe(secret);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM models').get()).toEqual(before);
+    const dup = await request(app, 'POST', '/api/keys/official-connections/stage', { provider, key: secret });
+    expect(dup.status).toBe(200);
+    expect(dup.body).toMatchObject({ keyId: staged.body.keyId, enabled: false, created: false });
+    const inventory = await request(app, 'GET', '/api/keys/official-connections');
+    expect(inventory.status).toBe(200);
+    expect(inventory.body.accounts).toEqual(expect.arrayContaining([expect.objectContaining({ keyId: staged.body.keyId, provider, enabled: false, inferencePermission: 'unverified' })]));
+    expect(JSON.stringify(inventory.body)).not.toContain(secret);
+    // A duplicate staging attempt never changes an existing active row.
+    db.prepare('UPDATE api_keys SET enabled = 1 WHERE id = ?').run(staged.body.keyId);
+    const active = await request(app, 'POST', '/api/keys/official-connections/stage', { provider, key: secret });
+    expect(active.body).toMatchObject({ keyId: staged.body.keyId, enabled: true, created: false });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM api_keys').get()).toEqual({ n: 1 });
+  });
+
+  it('rejects unknown providers, sentinel credentials and embedded controls in staging', async () => {
+    for (const body of [{ provider: 'custom', key: 'fixture' }, { provider: 'openai', key: 'no-key' }, { provider: 'groq', key: 'foo\nbar' }]) {
+      const response = await request(app, 'POST', '/api/keys/official-connections/stage', body);
+      expect(response.status).toBe(400);
+    }
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM api_keys').get()).toEqual({ n: 0 });
+  });
+
   it('GET /api/keys returns the created key', async () => {
     // First create a key
     await request(app, 'POST', '/api/keys', {

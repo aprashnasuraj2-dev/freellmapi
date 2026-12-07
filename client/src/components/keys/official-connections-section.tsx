@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 
@@ -33,6 +33,24 @@ interface Probe {
 
 export function OfficialConnectionsSection({ onAddProvider }: { onAddProvider: (provider: 'google' | 'custom' | 'groq' | 'nvidia' | 'openrouter') => void }) {
   const [results, setResults] = useState<Record<number, Probe>>({})
+  const queryClient = useQueryClient()
+  const [stagingProvider, setStagingProvider] = useState<Provider['id'] | null>(null)
+  const [stagedKey, setStagedKey] = useState('')
+  const [staging, setStaging] = useState(false)
+  const [stageMessage, setStageMessage] = useState('')
+  async function stage(provider: Provider['id']) {
+    if (staging || !stagedKey.trim()) return
+    setStaging(true)
+    setStageMessage('')
+    try {
+      const result = await apiFetch<{ enabled: boolean; created: boolean }>('/api/keys/official-connections/stage', { method: 'POST', body: JSON.stringify({ provider, key: stagedKey }) })
+      setStageMessage(result.created ? 'Credential saved disabled. Check metadata before activating in the provider list.' : result.enabled ? 'Credential already exists and is enabled. No changes made.' : 'Credential already exists disabled. No changes made.')
+      setStagedKey('')
+      setStagingProvider(null)
+      await Promise.all(['keys', 'health', 'fallback', 'keys-providers'].map(key => queryClient.invalidateQueries({ queryKey: [key] })))
+    } catch { setStageMessage('Credential could not be staged. No inference was requested.') }
+    finally { setStaging(false) }
+  }
   const [catalogs, setCatalogs] = useState<Record<number, CatalogPreview>>({})
   const catalog = useMutation<CatalogPreview, Error, number>({
     mutationFn: id => apiFetch('/api/keys/official-connections/' + id + '/catalog-preview', { method: 'POST' }),
@@ -60,20 +78,26 @@ export function OfficialConnectionsSection({ onAddProvider }: { onAddProvider: (
             <div className="flex flex-wrap gap-3 text-xs">
               <a className="underline" href={provider.setupUrl} target="_blank" rel="noreferrer">Open official API-key setup</a>
               <a className="underline" href={provider.docsUrl} target="_blank" rel="noreferrer">Documentation</a>
-              <button type="button" className="underline" onClick={() => onAddProvider(provider.id === 'gemini' ? 'google' : provider.id === 'deepseek' || provider.id === 'openai' ? 'custom' : provider.id)}>Add API key</button>
+              <button type="button" className="underline" disabled={staging} onClick={() => { setStagedKey(''); setStageMessage(''); setStagingProvider(provider.id) }}>Stage API key</button>
+              <button type="button" className="underline" onClick={() => onAddProvider(provider.id === 'gemini' ? 'google' : provider.id === 'deepseek' || provider.id === 'openai' ? 'custom' : provider.id)}>Existing add flow</button>
             </div>
+            {stagingProvider === provider.id && <form className="space-y-2" onSubmit={e => { e.preventDefault(); void stage(provider.id) }}>
+              <label className="block text-xs" htmlFor={'stage-key-' + provider.id}>API key (saved disabled)</label>
+              <input id={'stage-key-' + provider.id} type="password" autoComplete="off" maxLength={8192} value={stagedKey} onChange={e => setStagedKey(e.target.value)} disabled={staging} className="w-full rounded border bg-background p-2 text-xs" required />
+              <div className="flex gap-2"><Button type="submit" size="sm" disabled={staging || !stagedKey.trim()}>{staging ? 'Saving…' : 'Save disabled'}</Button><Button type="button" size="sm" variant="ghost" disabled={staging} onClick={() => { setStagedKey(''); setStagingProvider(null) }}>Cancel</Button></div>
+            </form>}
             {provider.id === 'openai' && <p className="text-xs text-muted-foreground">Use the custom endpoint https://api.openai.com/v1 with an OpenAI API key. This is not ChatGPT plan authorization. Charges may apply.</p>}
             {provider.id === 'deepseek' && <p className="text-xs text-muted-foreground">Use Add key → Custom endpoint, with https://api.deepseek.com and your own API key. Charges may apply.</p>}
             {(query.data.accounts ?? []).filter(account => account.provider === provider.id).map(account => (
               <div className="border-t pt-2 space-y-1" key={account.keyId}>
                 <div className="flex items-center justify-between gap-2">
                   <span>Credential #{account.keyId} · {account.enabled ? account.storedHealth : 'disabled'}</span>
-                  <Button type="button" size="sm" variant="outline" disabled={!account.enabled || probe.isPending || catalog.isPending}
+                  <Button type="button" size="sm" variant="outline" disabled={probe.isPending || catalog.isPending}
                     onClick={() => probe.mutate(account.keyId)}>
                     {probe.isPending && probe.variables === account.keyId ? 'Checking…' : 'Check account'}
                   </Button>
                 </div>
-                {provider.id === 'openrouter' && <Button type="button" size="sm" variant="outline" disabled={!account.enabled || probe.isPending || catalog.isPending} onClick={() => catalog.mutate(account.keyId)}>{catalog.isPending && catalog.variables === account.keyId ? 'Reading catalog…' : 'Preview zero-price models'}</Button>}
+                {provider.id === 'openrouter' && <Button type="button" size="sm" variant="outline" disabled={probe.isPending || catalog.isPending} onClick={() => catalog.mutate(account.keyId)}>{catalog.isPending && catalog.variables === account.keyId ? 'Reading catalog…' : 'Preview zero-price models'}</Button>}
                 {catalogs[account.keyId] && <div className="rounded border p-2 text-xs space-y-1">
                   <p>{catalogs[account.keyId].models.filter(m => m.pricing === 'advertised_zero').length} advertised-zero candidates / {catalogs[account.keyId].models.length} catalog entries</p>
                   <p className="text-muted-foreground">{new Date(catalogs[account.keyId].checkedAt).toLocaleString()} · Account quota, tool compatibility and actual inference remain unverified. No routes activated.{catalogs[account.keyId].truncated ? ' Catalog may be incomplete.' : ''}</p>
@@ -91,8 +115,9 @@ export function OfficialConnectionsSection({ onAddProvider }: { onAddProvider: (
           </div>
         ))}
       </div>
+      {stageMessage && <p role="status" className="text-xs text-muted-foreground">{stageMessage}</p>}
       {catalog.isError && <p className="text-xs text-destructive">Catalog preview failed; no routes were changed.</p>}
-      {probe.isError && <p className="text-xs text-destructive">Account check failed. Confirm the credential is enabled and try again.</p>}
+      {probe.isError && <p className="text-xs text-destructive">Account check failed. Confirm the credential and try again.</p>}
     </section>
   )
 }
