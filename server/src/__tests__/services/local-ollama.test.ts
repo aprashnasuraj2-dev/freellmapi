@@ -1,13 +1,13 @@
 import http from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { discoverLocalOllama, inspectLocalOllamaModel, warmLocalOllama } from '../../services/local-ollama.js';
+import { discoverLocalOllama, inspectLocalOllamaModel, warmLocalOllama, ensureLocalOllamaReady } from '../../services/local-ollama.js';
 import { createApp } from '../../app.js';
 import { getDb, initDb, getUnifiedApiKey } from '../../db/index.js';
 import { mintDashboardToken } from '../helpers/auth.js';
 import { runCustomModelSync } from '../../services/custom-model-sync.js';
 import { registerCustomModels } from '../../services/custom-model-register.js';
 import { clearAllCooldowns, resetLeases, resetKeyLocalityCache } from '../../services/ratelimit.js';
-import { localOllamaSlot } from '../../lib/local-ollama-slot.js';
+import { localOllamaSlot, tryAcquireLocalOllamaSlot } from '../../lib/local-ollama-slot.js';
 import { clearAllPenalties } from '../../services/router.js';
 import { resetModelFailureWindows } from '../../lib/fallback-loop.js';
 
@@ -568,5 +568,28 @@ describe('native local Ollama', () => {
     controller.abort();
     await expect(inspectLocalOllamaModel(TAG, DIGEST, controller.signal)).rejects.toMatchObject({ code: 'local_timeout' });
     expect(generationCount).toBe(0);
+  });
+});
+
+
+describe('managed cold-model recovery', () => {
+  it('loads an evicted exact tag only under its active inference slot', async () => {
+    vi.stubEnv('LOCAL_OLLAMA_AUTO_WARM', '1');
+    vi.stubEnv('LOCAL_OLLAMA_AUTO_WARM_CONTEXT', '4096');
+    const address = fixture.address();
+    if (!address || typeof address === 'string') throw Error('missing fixture port');
+    expect((await ensureLocalOllamaReady(TAG, DIGEST, 512)).state).toBe('cold');
+    expect(generationCount).toBe(0);
+    const release = tryAcquireLocalOllamaSlot(address.port, TAG, 'inference');
+    expect(release).toBeDefined();
+    try {
+      expect(await ensureLocalOllamaReady(TAG, DIGEST, 512)).toMatchObject({ state: 'resident', contextWindow: 4096 });
+      expect(generationBody).toMatchObject({ model: TAG, stream: false, options: { num_ctx: 4096 } });
+      expect(generationCount).toBe(1);
+      expect(localOllamaSlot(address.port)?.kind).toBe('inference');
+      await ensureLocalOllamaReady(TAG, DIGEST, 512);
+      expect(generationCount).toBe(1);
+    } finally { release?.(); }
+    expect(localOllamaSlot(address.port)).toBeUndefined();
   });
 });
