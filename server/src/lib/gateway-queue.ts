@@ -45,6 +45,7 @@ export class GatewayQueue {
       return Promise.resolve({ kind: 'admitted', release: this.releaseTicket() });
     }
     if (this.pending.size >= this.config.pending) return Promise.resolve({ kind: 'full' });
+    const expiresAt = performance.now() + this.config.waitMs;
     return new Promise(resolve => {
       const finish = (result: Result) => {
         this.pending.delete(waiter);
@@ -57,6 +58,13 @@ export class GatewayQueue {
         admit: () => {
           if (signal.aborted) {
             abort();
+            this.pending.values().next().value?.admit();
+            return;
+          }
+          // Timer callbacks may be delayed by event-loop work. Check the
+          // monotonic deadline at the admission boundary as well.
+          if (performance.now() >= expiresAt) {
+            finish({ kind: 'timeout' });
             this.pending.values().next().value?.admit();
             return;
           }
