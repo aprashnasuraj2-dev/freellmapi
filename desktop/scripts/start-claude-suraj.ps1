@@ -17,7 +17,7 @@ if ([string]::IsNullOrWhiteSpace($key)) { throw 'Missing gateway key.' }
 # Verify the gateway identity before giving its credential to the client.
 # No inference is performed by this probe.
 $probe = Invoke-WebRequest -UseBasicParsing -Uri "$base/v1/models" -Headers @{ Authorization = "Bearer $key" } -TimeoutSec 10 -MaximumRedirection 0
-if ($probe.StatusCode -ne 200 -or $probe.Headers['X-FreeLLM-Routing-Policy'] -ne 'free-only') { throw 'Expected a running restricted experimental gateway. Check port and policy.' }
+if ($probe.StatusCode -ne 200 -or $probe.Headers['X-FreeLLM-Channel'] -ne 'freellm-suraj') { throw 'Expected a running freellm-suraj gateway. Check the actual port.' }
 $profile = Join-Path $env:APPDATA 'freellm-suraj/claude-code'
 New-Item -ItemType Directory -Force -Path $profile | Out-Null
 # Preserve caller environment. All changes are scoped to this invocation.
