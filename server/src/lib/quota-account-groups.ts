@@ -42,3 +42,6 @@ export function quotaAccountKeyIds(platform: string, keyId: number): readonly nu
   }
   return entry.parsed.valid ? entry.parsed.groups.get(keyId) ?? null : null;
 }
+
+// Dedicated account-wide free request counter; not the generic credit pool.
+export const OPENROUTER_FREE_DAILY_POOL = 'openrouter::free-daily-requests';
